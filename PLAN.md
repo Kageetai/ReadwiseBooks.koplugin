@@ -10,11 +10,11 @@ Use a personal Readwise access token, following Endle/readwisereader: enter it i
 
 ## Approach
 
-Recommended: a standalone `readwisebook.koplugin` Lua plugin, using KOReader's existing HTTP, JSON, settings, network, and statistics facilities. Connect to the same Streamable HTTP MCP service used by the official Readwise CLI. No Node.js installation or desktop relay on the device.
+Use a standalone `readwisebook.koplugin` Lua plugin with KOReader's existing HTTP, JSON, settings, network, and statistics facilities. Connect directly to the documented Readwise Books REST API at `https://readwise.io/books/api/v1/`. No MCP, Node.js installation, or desktop relay is needed on the device.
 
-Extending Endle/readwisereader would combine article download/highlight features with an unrelated book-session feature. A desktop relay adds an always-available dependency. Neither is needed for this scope. These are design recommendations, not choices the user has separately approved.
+Extending Endle/readwisereader would combine article download/highlight features with an unrelated book-session feature. A desktop relay adds an always-available dependency. Neither is needed for this scope. The user approved a standalone plugin and the switch to REST after checking API coverage.
 
-First implementation milestone: prove token authentication and MCP initialization/list/read calls from KOReader's Lua HTTP stack, including JSON/SSE responses and timeouts. If the transport cannot work reliably on the target, stop and revise the design before building around it. Do not use undocumented Books REST endpoints as a fallback.
+First implementation milestone: prove token authentication with a read-only `GET /books?limit=1` from KOReader's Lua HTTPS stack, including JSON validation and timeouts. If the transport cannot work reliably on the target, stop and revise the design before building around it. Use only documented REST endpoints. See [REST_API.md](REST_API.md) for the complete operation mapping and remaining behavioral checks.
 
 ## Settings and book identity
 
@@ -38,11 +38,11 @@ Reconstruct export spans from persisted rows in chronological order. Native stat
 
 Native statistics normally flush every 50 page changes, on settings save, on close, on suspend, and on layout changes. The active page's zero-duration placeholder is not persisted; close finalizes it, while suspend does not finalize it in the same way. Before exports, integrate with native flush methods after their lifecycle handlers; verify event ordering and do not manufacture an extra statistics page turn just to force a duration. Unflushed activity can be lost on a crash, just as with KOReader itself. Do not add an independent 30-second session checkpoint or claim crash-proof recovery.
 
-Merge only consecutive, unexported spans for the same book, device/source, local day, and compatible positional interpretation. Adopt the native calendar's gap rule of at most `max(30, statistics.min_sec)` seconds; split on intervening activity in another book, clock anomalies, and uncertain layout/position interpretation. Sum recorded durations instead of counting small gaps as reading. For overlapping spans, verify/reconcile source overlap rather than double counting it. Split at local midnight and Readwise's 24-hour limit. Derive paused time as interval duration minus recorded active time only when nonnegative and validated. Never extend an already uploaded session: the exposed update tool cannot change its timing or progress.
+Merge only consecutive, unexported spans for the same book, device/source, local day, and compatible positional interpretation. Adopt the native calendar's gap rule of at most `max(30, statistics.min_sec)` seconds; split on intervening activity in another book, clock anomalies, and uncertain layout/position interpretation. Sum recorded durations instead of counting small gaps as reading. For overlapping spans, verify/reconcile source overlap rather than double counting it. Split at local midnight and the plugin's conservative 24-hour cap. Derive paused time as interval duration minus recorded active time only when nonnegative and validated. Never extend an already uploaded session: the session update endpoint cannot change its timing or progress.
 
 Represent reconstructed sessions with start/end timestamps, recorded duration, estimated start/end fractions, current source-device identity only where justified, and timezone when available. Do not invent historical timezone/device attribution; report the limitation if the statistics database has been merged from multiple devices. If rows have no usable layout denominator, retain them as unsent and explain the missing data.
 
-Build Readwise `ebook` sessions using `percent_at_start` and `percent_at_end` in [0,1]. Never set `publish_to_feed` to true. Do not promise live in-progress session updates: the exposed API creates finished sessions. At a page-triggered upload, export a frozen selection of persisted native rows; later reading belongs to the next export selection.
+Build Readwise `ebook` sessions using `percent_at_start` and `percent_at_end` in [0,1]. Never set `publish_to_feed` to true. Do not promise live in-progress session updates: the REST API creates finished sessions. At a page-triggered upload, export a frozen selection of persisted native rows; later reading belongs to the next export selection.
 
 ## Queue and uploads
 
@@ -91,15 +91,14 @@ Potential future improvement: optionally pull reading positions from Readwise Bo
 - Reconcile uncertain book creation as well as uncertain session creation before retrying; never blindly recreate a book or apply a default shelf to it.
 - Leave native source records unchanged across clock anomalies and backwards navigation. Validate decreasing fractions against the API before enabling their upload; retain their unsent status with a clear error.
 - Provide an explicit Start reread action. Existing remote completion must not be downgraded merely because the plugin lacks prior local state.
-- The Books update schema has no directly writable current-progress field. Live testing must verify how created sessions affect the book's displayed progress; do not claim that behavior solely from session field support.
+- The REST Books update schema has no directly writable current-progress field. Live testing must verify how created sessions affect the book's displayed progress; do not claim that behavior solely from session field support.
 
 ## Evidence
 
 - Documented session duplicate behavior: https://readwise.io/books_api (Bringing a reading history in: repeated session creates record a second session).
 
 - Token reference: https://github.com/Endle/readwisereader
-- Readwise transport: https://github.com/readwiseio/readwise-cli/blob/master/src/mcp.ts
-- Books/session field support: authenticated CLI tool schemas inspected on 2026-10-31.
+- REST transport and book/session fields: https://readwise.io/books_api (reviewed 2026-11-16; operation mapping in REST_API.md).
 - KOReader statistics: https://github.com/koreader/koreader/blob/master/plugins/statistics.koplugin/main.lua
 - KOReader stable releases: https://github.com/koreader/koreader/releases/latest
 - Native upload triggers: https://github.com/koreader/koreader/blob/v2026.07.1/plugins/kosync.koplugin/main.lua
