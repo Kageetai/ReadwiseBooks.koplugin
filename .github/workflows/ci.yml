@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Tests and validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TZ: Europe/Berlin
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y luajit lua-lpeg libsqlite3-dev
+          deps="$RUNNER_TEMP/readwisebook-deps"
+          mkdir -p "$deps/luajson"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://codeload.github.com/harningt/luajson/tar.gz/6ecaf9bea8b121a9ffca5a470a2080298557b55d \
+            -o "$deps/luajson.tar.gz"
+          tar -xzf "$deps/luajson.tar.gz" --strip-components=1 -C "$deps/luajson"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://raw.githubusercontent.com/stepelu/lua-ljsqlite3/d7420028c1cc141ea6906b4afc467ce1f9d492f5/init.lua \
+            -o "$deps/sqlite.lua"
+      - name: Check Lua and Python syntax
+        run: |
+          for file in *.lua tests/*.lua; do
+            luajit -b "$file" /dev/null
+          done
+          python3 -m compileall -q scripts tests
+      - name: Run Lua tests including real SQLite fixtures
+        env:
+          LUA_PATH: ${{ runner.temp }}/readwisebook-deps/luajson/lua/?.lua;;
+          READWISEBOOK_SQLITE_MODULE: ${{ runner.temp }}/readwisebook-deps/sqlite.lua
+        run: luajit tests/run.lua
+      - name: Check packaging and build ZIP
+        run: |
+          python3 tests/package_test.py
+          python3 scripts/package.py
+      - name: Check whitespace
+        run: git diff --check HEAD^ HEAD

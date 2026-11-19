@@ -161,6 +161,13 @@ blockers, including the final legacy-identity safeguard. The current release pas
 
 ## Development
 
+GitHub Actions runs `CI / Tests and validation` on pull requests, pushes to
+`main`/`master`, and manual runs. It checks Lua/Python syntax, all 80 Lua tests
+(including real SQLite fixtures), ZIP contents and integrity, and whitespace.
+The tests use fixtures and require no Readwise token or device. The workflow
+downloads pinned LuaJSON and SQLite adapter revisions; LPeg and LuaJIT come
+from Ubuntu packages. Device lifecycle checks still need the Palma.
+
 ```sh
 luajit tests/run.lua
 python3 tests/package_test.py
