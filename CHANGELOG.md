@@ -254,4 +254,3 @@ Opening status does not upload, discard, or force-retry anything.
   page turn. Native short visits and paused recording do not fabricate reading.
 
 Keep `settings/readwisebook.lua` during upgrade; no reset or token re-entry is needed.
-
