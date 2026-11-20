@@ -22,6 +22,7 @@ class PackageTest(unittest.TestCase):
                     "readwisebook.koplugin/readwisebook_source.lua",
                     "readwisebook.koplugin/readwisebook_sync.lua",
                     "readwisebook.koplugin/readwisebook_worker.lua",
+                    "readwisebook.koplugin/readwisebook_settings.lua",
                     "readwisebook.koplugin/README.md",
                 })
                 self.assertIsNone(archive.testzip())

@@ -2,6 +2,7 @@ return function(test, equal)
     local shown, scheduled, values, network_calls = {}, {}, { token = "old-token", enabled = false, acknowledgments = { row = 42 } }, 0
     local saved, probe_token, probe_error,durable = {}, nil, false
     local online, api_calls,deferred_online = true, 0
+    local save_error,primary_missing=false,false
     local job,in_worker,request_handler
     local native_books,native_books_error={},nil
     local function listNativeBooks()
@@ -26,11 +27,22 @@ return function(test, equal)
     local settings = {
         readSetting = function(_, key) return values[key] end,
         saveSetting = function(_, key, value) values[key] = value end,
-        flush = function() if values.sync then durable=require("json").decode(require("json").encode(values.sync)) end end,
+        flush = function()
+            if save_error then error("Fixture write failed") end
+            if values.sync then durable=require("json").decode(require("json").encode(values.sync)) end
+        end,
     }
     local stubs = {
         datastorage = { getSettingsDir = function() return "settings" end },
         luasettings = { open = function(_, filename) equal(filename, "settings/readwisebook.lua"); return settings end },
+        readwisebook_settings = {
+            open=function(_,filename) equal(filename,"settings/readwisebook.lua");return settings end,
+            readPrimary=function(_,filename)
+                equal(filename,"settings/readwisebook.lua")
+                assert(not primary_missing,"Primary settings missing")
+                return {sync=durable}
+            end,
+        },
         ["ui/widget/infomessage"] = widget(),
         ["ui/widget/inputdialog"] = widget(),
         ["ui/widget/confirmbox"] = widget(),
@@ -121,6 +133,30 @@ return function(test, equal)
         equal(values.acknowledgments.row, 42)
         equal(values.enabled, false)
     end)
+    test("failed token save preserves the previous token and leaves the dialog usable",function()
+        local before=values.token
+        plugin:editToken();local dialog=shown[#shown]
+        dialog.getInputText=function() return "unsaved-token" end
+        save_error=true;dialog.buttons[1][2].callback();save_error=false
+        equal(values.token,before)
+        assert(shown[#shown].text:find("Could not save",1,true))
+    end)
+    test("failed page-threshold save preserves the previous preference",function()
+        local before=values.pages_before_update
+        plugin:editPageThreshold();local dialog=shown[#shown]
+        dialog.getInputText=function() return "9" end
+        save_error=true;dialog.buttons[1][2].callback();save_error=false
+        equal(values.pages_before_update,before)
+        assert(shown[#shown].text:find("Could not save",1,true))
+    end)
+    test("primary settings verification cannot silently accept backup state",function()
+        primary_missing=true
+        assert(not pcall(plugin.persistSync,plugin))
+        plugin:onSaveSettings()
+        assert(plugin.sync_error:find("could not be saved",1,true))
+        primary_missing=false;plugin.sync_error=nil
+        plugin:persistSync()
+    end)
     test("connection probe is deferred until after progress is painted", function()
         plugin:testConnection()
         equal(probe_token, nil)
@@ -130,7 +166,7 @@ return function(test, equal)
         equal(probe_token, "replacement-token")
         assert(shown[#shown].text:find("successful"))
         assert(not shown[#shown].text:find("MCP"))
-        assert(shown[#shown].text:find("0.2.17", 1, true))
+        assert(shown[#shown].text:find("0.2.18", 1, true))
         assert(shown[#shown].text:find("v2026.07.1", 1, true))
     end)
     test("unexpected probe exceptions do not expose credentials", function()

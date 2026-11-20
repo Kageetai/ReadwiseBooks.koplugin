@@ -1,7 +1,7 @@
 local DataStorage = require("datastorage")
 local InfoMessage = require("ui/widget/infomessage")
 local InputDialog = require("ui/widget/inputdialog")
-local LuaSettings = require("luasettings")
+local LuaSettings = require("readwisebook_settings")
 local NetworkMgr = require("ui/network/manager")
 local UIManager = require("ui/uimanager")
 local Version = require("version")
@@ -88,7 +88,7 @@ function ReadwiseBooks:addToMainMenu(menu)
                 UIManager:show(InfoMessage:new{ text = self.last_report or _("Connection has not been tested in this KOReader session.") })
             end },
             { text = _("About this build"), callback = function()
-                UIManager:show(InfoMessage:new{ text = _("Readwise Books 0.2.17\n\nOne-way sync of native reading statistics and explicit completion. Sync now uploads non-excluded books within your chosen history range, even with Automatic uploads off. Finished dates stay saved locally. Reconstructed fractions are estimates.\n\nHistory source: Palma 2, Europe/Berlin (confirmed). Keep the device timezone consistent. No public feed posts.") })
+                UIManager:show(InfoMessage:new{ text = _("Readwise Books 0.2.18\n\nOne-way sync of native reading statistics and explicit completion. Sync now uploads non-excluded books within your chosen history range, even with Automatic uploads off. Finished dates stay saved locally. Reconstructed fractions are estimates.\n\nHistory source: Palma 2, Europe/Berlin (confirmed). Keep the device timezone consistent. No public feed posts.") })
             end },
         },
     }
@@ -109,10 +109,15 @@ function ReadwiseBooks:editToken()
                     UIManager:show(InfoMessage:new{ text = _("Token cannot contain spaces or control characters.") })
                     return
                 end
+                local previous,auth_error=self.settings:readSetting("token"),self.state.auth_error
                 self.settings:saveSetting("token", token)
-                self.settings:flush()
+                self.state.auth_error=nil
+                local ok=pcall(self.persistSync,self)
+                if not ok then
+                    self.settings:saveSetting("token",previous);self.state.auth_error=auth_error
+                    self:message("Could not save the access token. Check settings storage and retry.");return
+                end
                 if shared.worker then shared.worker:cancel() end
-                if self.state.auth_error then self.state.auth_error=nil;self:persistSync() end
                 if self.state.enabled then self:scheduleSync(.5) end
                 self.last_report = nil
                 UIManager:close(dialog)
@@ -151,7 +156,7 @@ function ReadwiseBooks:testConnection()
                     report = _("Connection test successful.\nAuthentication and Readwise Books library access passed.")
                 end
                 self.last_report = report .. "\nKOReader: " .. Version:getShortVersion()
-                    .. _("\nPlugin: 0.2.17")
+                    .. _("\nPlugin: 0.2.18")
                 UIManager:show(InfoMessage:new{ text = self.last_report })
             end)
         end)
@@ -166,8 +171,8 @@ function ReadwiseBooks:persistSync()
     self.state.revision=(self.state.revision or 0)+1
     self.settings:saveSetting("sync",self.state)
     self.settings:flush()
-    -- LuaSettings:flush ignores write errors; verify before allowing a remote mutation.
-    local check=LuaSettings:open(SETTINGS_FILE):readSetting("sync",{})
+    -- The write barrier must verify the primary, never a fallback backup.
+    local check=LuaSettings:readPrimary(SETTINGS_FILE).sync or {}
     assert(check.revision==self.state.revision,"Readwise sync bookkeeping could not be saved")
 end
 
@@ -603,7 +608,14 @@ function ReadwiseBooks:editPageThreshold()
             {text="Save",callback=function()
                 local n=tonumber(dialog:getInputText())
                 if not n or n<0 or n%1~=0 or n>10000 then self:message("Enter a whole number from 0 to 10000.");return end
-                self.settings:saveSetting("pages_before_update",n);self.settings:flush();UIManager:close(dialog)
+                local previous=self.settings:readSetting("pages_before_update")
+                self.settings:saveSetting("pages_before_update",n)
+                local ok=pcall(self.persistSync,self)
+                if not ok then
+                    self.settings:saveSetting("pages_before_update",previous)
+                    self:message("Could not save the page-change threshold. Check settings storage and retry.");return
+                end
+                UIManager:close(dialog)
             end},
         }}}
     UIManager:show(dialog);dialog:onShowKeyboard()

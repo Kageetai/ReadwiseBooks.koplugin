@@ -133,3 +133,7 @@ Before changing this behavior:
 - Preserve frozen manifests, acknowledged sessions, and duplicate safeguards; do not silently recalculate or resend uploaded history.
 
 Deferred at the user's request on 2026-11-20. No position-calculation or remote-history change is authorized by this note.
+
+## Settings persistence
+
+Use a plugin-local atomic settings writer for sync state and preferences. Serialize and verify a sibling temporary file with checked write, flush, file sync, close, and readback before replacing the primary with rename. Keep the primary in place while making an aged backup, and never replace a valid backup with an invalid primary. Verify the primary directly at remote-write barriers; backup recovery is for opening settings, not proof that a save succeeded. Preserve all saved fields on recovery and report UI preference-save failures without replacing prior preferences. Directory fsync is best effort where unsupported.

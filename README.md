@@ -1,26 +1,45 @@
 # Readwise Books for KOReader
 
-Version **0.2.17** syncs native KOReader reading statistics and explicit completion
+Version **0.2.18** syncs native KOReader reading statistics and explicit completion
 to Readwise Books over REST. Target: **KOReader v2026.07.1**, Android / Palma 2.
 Automatic uploads are **off by default**. Sync now works with that switch off.
 Your existing access token stays compatible.
 
 ## Install or upgrade
 
-Close KOReader. Extract `dist/readwisebook-0.2.17.zip` into KOReader's `plugins/`
+Close KOReader. Extract `dist/readwisebook-0.2.18.zip` into KOReader's `plugins/`
 folder, keeping its `readwisebook.koplugin/` directory intact. Restart KOReader.
 
 Or run from this repository with USB debugging enabled:
 
 ```sh
 adb shell mkdir -p /sdcard/koreader/plugins/readwisebook.koplugin &&
-adb push main.lua _meta.lua readwisebook_http.lua readwisebook_history.lua readwisebook_source.lua readwisebook_sync.lua readwisebook_worker.lua /sdcard/koreader/plugins/readwisebook.koplugin/ &&
+adb push main.lua _meta.lua readwisebook_http.lua readwisebook_history.lua readwisebook_source.lua readwisebook_sync.lua readwisebook_worker.lua readwisebook_settings.lua /sdcard/koreader/plugins/readwisebook.koplugin/ &&
 adb shell rm -f /sdcard/koreader/plugins/readwisebook.koplugin/readwisebook_mcp.lua
 ```
 
-These seven Lua files are the complete runtime plugin. The Android path above is
+These eight Lua files are the complete runtime plugin. The Android path above is
 an assumption; use your actual KOReader directory if different. Tests, Git files,
 and desktop dependencies do not belong on the device.
+
+## Changes in 0.2.18
+
+Settings saves now write and verify a sibling temporary file, then atomically
+replace the primary file. Failed writes leave the previous primary intact.
+Valid backups are preserved; missing-primary recovery keeps the token, mappings,
+acknowledgments, and preferences. Sync verifies the primary file directly before
+remote writes, rather than accepting a fallback backup as a successful save.
+
+This addresses a reproduced failure path in KOReader's native writer: it can
+rename an older primary to `.old` before writing the replacement, then ignore a
+write failure. An interrupted or failed save can leave only `.old`. The exact
+trigger of the earlier device incident could not be established retrospectively.
+
+Token and page-threshold dialogs now report save failures and preserve the
+previous preference. Isolated cache-file tests on the Palma passed normal
+saves, aged backups, fallback recovery, and preservation after a failed rename.
+File data is synced before publishing; directory sync remains best effort on
+filesystems that do not support it. Keep the settings files during upgrades.
 
 ## Changes in 0.2.17
 
@@ -370,7 +389,7 @@ settings file. No authenticated writes were performed during host development.
 Independent review identified three issues in 0.2.0: mutable upload identity,
 close-flush ordering, and single-page reading status. Version 0.2.1 addresses
 those findings with regression coverage. Follow-up independent review found no
-blockers, including the final legacy-identity safeguard. The current release passes all 178 Lua tests; the independent status review found no blockers.
+blockers, including the final legacy-identity safeguard. The current release passes all 198 Lua tests; the independent status review found no blockers.
 
 ## Development
 
@@ -389,7 +408,7 @@ python3 scripts/package.py
 ```
 
 Packaging uses only Python 3's standard library. An optional first argument
-selects the output path; the default is `dist/readwisebook-0.2.17.zip`.
+selects the output path; the default is `dist/readwisebook-0.2.18.zip`.
 
 Lua tests need KOReader's LuaJSON library and LPeg. Host verification uses LuaJSON
 commit `6ecaf9bea8b121a9ffca5a470a2080298557b55d` and LPeg 1.1.0 outside the repo.
