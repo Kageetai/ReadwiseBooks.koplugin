@@ -53,7 +53,7 @@ return function(test, equal)
             saved = JSON.decode(JSON.encode(state))
             if options.fail_save and options.fail_save(saves) then error("disk full") end
         end
-        local engine = Sync.new(state,source,request,persist)
+        local engine = Sync.new(state,source,request,persist,options.model)
         local function drain(manual,retry_parts)
             engine:begin(retry_parts)
             for _=1,200 do if not engine:step(manual) then return end end
@@ -72,6 +72,66 @@ return function(test, equal)
         local state={enabled=false,maps={a=8,b=8},manifests={manifest}}
         return fixture(rows,options,state)
     end
+    test("new uploads report the detected model and leave timezone to the Readwise profile",function()
+        local _,drain,created=fixture({row(1)},{model="Kobo_test"})
+        drain();equal(#created,1)
+        equal(created[1].device.model,"Kobo_test")
+        equal(created[1].device.vendor,nil);equal(created[1].device.type,nil)
+        equal(created[1].timezone,nil)
+        equal(created[1].started_at,"1970-01-01T00:16:40Z")
+    end)
+    test("unknown or invalid device models are omitted without blocking uploads",function()
+        for _,model in ipairs{false,"","   ","bad\nmodel",string.rep("x",101)} do
+            local _,drain,created=fixture({row(1)},{model=model})
+            drain();equal(#created,1);equal(created[1].device,nil);equal(created[1].timezone,nil)
+        end
+    end)
+    test("new uncertain uploads retain their device across restart and device changes",function()
+        local remote={}
+        local _,drain,_,_,saved=fixture({row(1)},{model="Kobo_test",remote=remote,request=function(method,path,body)
+            if method=="POST" and path=="/sessions" then
+                local copy=JSON.decode(JSON.encode(body.items[1]));copy.id=99;remote[1]=copy
+                return true,nil,"response lost"
+            end
+            return false
+        end})
+        drain()
+        local e,run,created=fixture({row(1)},{model="Other Reader",remote=remote},saved())
+        run();equal(#created,0);assert(e.state.acks.row1)
+    end)
+    test("new uncertain uploads without a detected model reconcile null device fields",function()
+        local remote={}
+        local _,drain,_,_,saved=fixture({row(1)},{remote=remote,request=function(method,path,body)
+            if method=="POST" and path=="/sessions" then
+                local copy=JSON.decode(JSON.encode(body.items[1]));copy.id=99
+                copy.device={model=JSON.util.null,vendor=JSON.util.null,type=JSON.util.null};remote[1]=copy
+                return true,nil,"response lost"
+            end
+            return false
+        end})
+        drain()
+        local e,run,created=fixture({row(1)},{model="Test Reader",remote=remote},saved())
+        run();equal(#created,0);assert(e.state.acks.row1)
+    end)
+    test("legacy approved retries preserve the original attribution",function()
+        local e,drain,created=uncertainFixture({model="Test Reader"})
+        drain(true,{e.state.manifests[1].parts[1]});equal(#created,1)
+        equal(created[1].device.model,"Palma 2");equal(created[1].device.vendor,"ONYX")
+        equal(created[1].timezone,"Europe/Berlin")
+    end)
+    test("matching reading from a different device stays held",function()
+        local remote={id=99,book_id=8,started_at="1970-01-01T00:16:40Z",ended_at="1970-01-01T00:17:00Z",
+            paused_seconds=0,format="ebook",percent_at_start=0,percent_at_end=.01,device={model="Other Reader"}}
+        local e,drain,created=fixture({row(1)},{model="Kobo_test",remote={remote}})
+        drain();equal(#created,0);assert(not e.state.acks.row1)
+    end)
+    test("legacy uncertain uploads reconcile the old device after upgrading on another reader",function()
+        local remote={id=99,book_id=8,started_at="1970-01-01T00:16:40Z",ended_at="1970-01-01T00:17:00Z",
+            paused_seconds=0,format="ebook",percent_at_start=0,percent_at_end=.01,
+            device={model="Palma 2",vendor="ONYX",type="Handset"}}
+        local e,drain,created=uncertainFixture({model="Kobo_test",remote={remote}})
+        drain(true);equal(#created,0);assert(e.state.acks.row1)
+    end)
     test("contained source artifacts sync once and remain covered after restart",function()
         local outer,inner=row(1,1000,15),row(2,1010,4)
         outer.page,inner.page=4,4
@@ -582,7 +642,7 @@ return function(test, equal)
     end)
     test("ambiguous sessions and failed lookups never trigger creates", function()
         local rows={row(1)}
-        local p=assert(H.payload(H.plan(rows,{},30).parts[1],{[1]=rows[1]},8,"Europe/Berlin",Sync.device))
+        local p=assert(H.payload(H.plan(rows,{},30).parts[1],{[1]=rows[1]},8))
         p.id=1
         local _,drain,created=fixture(rows,{remote={p,p}});drain();equal(#created,0)
         local _,run,new=fixture(rows,{request=function(method,path)

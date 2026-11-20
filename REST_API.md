@@ -3,6 +3,12 @@
 Reviewed 2026-11-16 against the [official Books API](https://readwise.io/books_api).
 All remote operations needed by the plan are documented.
 
+Attribution rechecked 2026-11-20: POST /sessions accepts optional device model,
+vendor, and type fields. Omitted timezone defaults to the Readwise profile's IANA
+timezone. Version 0.2.19 sends only KOReader's detected model when valid, omits
+timezone for new sessions, and keeps UTC timestamps. Older uncertain writes keep
+their original attribution for reconciliation and approved retries.
+
 | Plan requirement | REST support |
 | --- | --- |
 | Personal token, read-only connection test | `Authorization: Token`; `GET /books?limit=1` |
