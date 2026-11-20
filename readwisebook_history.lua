@@ -1,6 +1,10 @@
 local JSON = require("json")
 local H = {}
 
+function H.inRange(start,since)
+    return not since or since<=0 or (type(start)=="number" and start>=since)
+end
+
 function H.bookKeys(state)
     local keys=state.book_keys or {}
     for key,meta in pairs(state.meta or {}) do
@@ -39,14 +43,49 @@ local function valid(row)
         if type(n) ~= "number" or n ~= n or n % 1 ~= 0 then return false end
     end
     return row.duration > 0 and row.start_time > 0 and row.total_pages > 0
-        and row.page >= 1 and row.page <= row.total_pages
+        and row.page >= 0 and row.page <= row.total_pages
 end
 
-function H.plan(rows, acknowledged, gap, boundaries)
+local function position(row,time)
+    -- Page zero has no numbered position; retain time without claiming progress.
+    if row.page==0 then return 0 end
+    return (row.page-1+(time-row.start_time)/row.duration)/row.total_pages
+end
+
+function H.covered(rows,excluded,since)
+    excluded=excluded or {}
+    local covered={}
+    for _,row in ipairs(rows) do
+        if valid(row) and not excluded[row.book] and H.inRange(row.start_time,since) then
+            for _,other in ipairs(rows) do
+                if valid(other) and not excluded[other.book] and H.inRange(other.start_time,since)
+                    and other.book==row.book and other.page==row.page and other.total_pages==row.total_pages
+                    and other.duration>row.duration and other.start_time<=row.start_time
+                    and other.start_time+other.duration>=row.start_time+row.duration then
+                    if not covered[row.key] or other.duration>covered[row.key].duration then covered[row.key]=other end
+                end
+            end
+        end
+    end
+    return covered
+end
+
+function H.plan(rows, acknowledged, gap, boundaries, excluded, since)
+    excluded=excluded or {}
+    local unique,seen={},{}
+    for _,row in ipairs(rows) do
+        local index=seen[row.key]
+        if not index then unique[#unique+1]=row;seen[row.key]=#unique
+        elseif unique[index].context and not row.context then unique[index]=row end
+    end
+    rows=unique
+    local covered=H.covered(rows,excluded,since)
     local manifest, errors, overlaps = { rows = {}, parts = {} }, {}, {}
     local frontier
     for _, row in ipairs(rows) do
-        if not valid(row) then
+        if covered[row.key] or excluded[row.book] or not H.inRange(row.start_time,since) then
+            -- Excluded activity still separates sessions, but is not an overlap candidate.
+        elseif not valid(row) then
             errors[row.key] = "Invalid native timestamp, duration, or layout denominator."
         else
             if frontier and row.start_time < frontier.start_time + frontier.duration then
@@ -55,14 +94,10 @@ function H.plan(rows, acknowledged, gap, boundaries)
             if not frontier or row.start_time + row.duration > frontier.start_time + frontier.duration then frontier = row end
         end
     end
-    local previous, last
+    local last
     for _, row in ipairs(rows) do
         if overlaps[row.key] then errors[row.key] = "Overlapping source spans need review." end
-        if valid(row) and previous and previous.book == row.book and previous.total_pages == row.total_pages
-            and row.start_time - previous.start_time - previous.duration <= gap and row.page < previous.page then
-            errors[row.key] = "Backwards navigation needs API validation; source retained."
-        end
-        if not row.context and not acknowledged[row.key] and not errors[row.key] then
+        if not covered[row.key] and not excluded[row.book] and H.inRange(row.start_time,since) and not row.context and not acknowledged[row.key] and not errors[row.key] then
             manifest.rows[#manifest.rows + 1] = { id = row.rowid, key = row.key, source_key=row.source_key }
             local from, finish = row.start_time, row.start_time + row.duration
             while from < finish do
@@ -78,7 +113,7 @@ function H.plan(rows, acknowledged, gap, boundaries)
                     and from >= last.finish and from - last.finish <= gap
                     and os.date("%Y-%m-%d", last.start) == os.date("%Y-%m-%d", from)
                     and to - last.start <= 86400
-                    and (row.page-1 + (from-row.start_time)/row.duration)/row.total_pages >= (last.position or 0)
+                    and position(row,from) >= (last.position or 0)
                     and not boundary
                 if not merge then
                     last = { book = row.book, start = from, finish = to, total = row.total_pages, refs = {} }
@@ -86,13 +121,12 @@ function H.plan(rows, acknowledged, gap, boundaries)
                 end
                 last.refs[#last.refs + 1] = { id = row.rowid, from = from, to = to }
                 last.finish = to
-                last.position = (row.page-1 + (to-row.start_time)/row.duration)/row.total_pages
+                last.position = position(row,to)
                 from = to
             end
         else
             last = nil
         end
-        previous = valid(row) and row or nil
     end
     return manifest, errors
 end
@@ -102,8 +136,8 @@ function H.payload(part, rows, book_id, timezone, device)
     for _, ref in ipairs(part.refs) do
         local row = rows[ref.id]
         if not row or not valid(row) then return nil, "Selected source data is missing or changed." end
-        local first = (row.page - 1 + (ref.from - row.start_time) / row.duration) / row.total_pages
-        local final = (row.page - 1 + (ref.to - row.start_time) / row.duration) / row.total_pages
+        local first = position(row,ref.from)
+        local final = position(row,ref.to)
         if ref.from < row.start_time or ref.to > row.start_time + row.duration or ref.to <= ref.from
             or (p1 and first < p1) then return nil, "Invalid or decreasing native fractions." end
         p0, p1, active = p0 or first, final, active + ref.to - ref.from

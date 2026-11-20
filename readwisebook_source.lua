@@ -33,18 +33,29 @@ function Source:query(sql)
     return rows
 end
 
+function Source:listBooks()
+    -- One native row per book; ignore sync cutoffs and exclusions for this menu.
+    return self:query(SELECT .. "GROUP BY b.id")
+end
+
 function Source:scan(cursor)
     if not cursor then self.previous,self.frontier=nil,nil end
-    local where = ""
-    if cursor then
-        where = string.format("WHERE (p.start_time > %.0f OR (p.start_time = %.0f AND p.rowid > %.0f)) ", cursor.time,cursor.time,cursor.id)
+    local clauses={}
+    if self.history_start and self.history_start>0 then
+        clauses[#clauses+1]=string.format("p.start_time >= %.0f",self.history_start)
     end
-    local rows, err = self:query(SELECT .. where .. "ORDER BY p.start_time,p.rowid LIMIT 101")
+    if cursor then
+        clauses[#clauses+1]=string.format("(p.start_time > %.0f OR (p.start_time = %.0f AND (p.duration < %.0f OR (p.duration = %.0f AND p.rowid > %.0f))))",
+            cursor.time,cursor.time,cursor.duration,cursor.duration,cursor.id)
+    end
+    local where=#clauses>0 and ("WHERE "..table.concat(clauses," AND ").." ") or ""
+    -- Containers must precede same-start artifacts, even across scan batches.
+    local rows, err = self:query(SELECT .. where .. "ORDER BY p.start_time,p.duration DESC,p.rowid LIMIT 101")
     if not rows then return nil, err end
     local done = #rows <= 100
     if not done then rows[101].context = true end
     local last = rows[math.min(#rows,100)]
-    local next_cursor = last and { time = last.start_time, id = last.rowid }
+    local next_cursor = last and { time = last.start_time, duration = last.duration, id = last.rowid }
     if cursor and self.previous then
         self.previous.context = true
         table.insert(rows,1,self.previous)
@@ -54,7 +65,8 @@ function Source:scan(cursor)
         end
     end
     for _,row in ipairs(rows) do
-        if not row.context and (not self.frontier or row.start_time+row.duration>self.frontier.start_time+self.frontier.duration) then
+        if not row.context and not (self.excluded and self.excluded[row.book])
+            and (not self.frontier or row.start_time+row.duration>self.frontier.start_time+self.frontier.duration) then
             self.frontier=row
         end
     end

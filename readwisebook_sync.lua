@@ -33,8 +33,10 @@ end
 local function utc(t) return os.date("!%Y-%m-%dT%H:%M:%SZ",t) end
 
 function Sync.new(state, source, request, persist)
-    for _, key in ipairs{ "acks", "ack_sources", "maps", "creates", "meta", "manifests", "completions", "readthroughs", "errors" } do state[key] = state[key] or {} end
+    for _, key in ipairs{ "acks", "ack_sources", "maps", "creates", "meta", "manifests", "completions", "readthroughs", "errors", "excluded" } do state[key] = state[key] or {} end
     source.book_keys=H.bookKeys(state)
+    source.excluded=state.excluded
+    source.history_start=state.history_start or 0
     local self = setmetatable({state=state,source=source,request=request,persist=persist},Sync)
     self:begin()
     return self
@@ -43,20 +45,50 @@ function Sync:save() self.persist() end
 function Sync:rescan()
     self.cursor,self.scan_done,self.pending=nil,false,nil
     self.check_complete=false
+    self.in_range={}
 end
-function Sync:begin()
+function Sync:begin(retry_parts)
+    self.retry_uncertain={}
+    for _,part in ipairs(retry_parts or {}) do
+        if part.uncertain and not part.id and self:included(part.book,part.start) then self.retry_uncertain[part]=true end
+    end
     self.books, self.by_id, self.sessions, self.choices, self.held = {}, {}, {}, {}, {}
     self.library_next, self.library_done = "/books?limit=500",false
     self.cursor, self.scan_done, self.pending = nil,false,nil
     self.delay, self.last_error = .1,nil
     self.state.errors={}
     self.check_complete=false
+    self.in_range={}
+end
+
+function Sync:included(book,time)
+    return not self.state.excluded[book] and H.inRange(time,self.state.history_start)
+end
+
+function Sync:historyLabel()
+    if not self.state.history_range then return "Not chosen" end
+    if not self.state.history_start or self.state.history_start==0 then return "Entire history" end
+    return "From "..os.date("%Y-%m-%d %H:%M",self.state.history_start)
+end
+
+function Sync:setHistoryRange(mode,now)
+    local days=({future=0,["30days"]=30,["365days"]=365,all=false})[mode]
+    assert(days~=nil,"Invalid history range")
+    if self.state.history_range==mode and type(self.state.history_start)=="number" then return end
+    now=now or os.time()
+    assert(type(now)=="number" and now>0 and now%1==0,"Invalid history start")
+    self.state.history_range=mode
+    self.state.history_start=mode=="all" and 0 or math.max(0,now-days*86400)
+    self.source.history_start=self.state.history_start
+    self.state.errors,self.choices,self.retry_uncertain={},{},{}
+    self:rescan()
+    self:save()
 end
 
 local function friendlyIssue(err)
     err=tostring(err or "")
     local messages={
-        {"Backwards navigation","Some reading goes back to earlier pages. That reading is on hold."},
+        {"Backwards navigation","Earlier-page reading can now sync. Choose Sync now to check it."},
         {"Missing native title/author","Missing title or author. Fix the book details, then retry."},
         {"Choose the destination","Choose the matching book in Resolve books."},
         {"Uncertain book creation","The new book wasn't confirmed. Use Retry failed items to check safely."},
@@ -91,7 +123,14 @@ end
 function Sync:status(context)
     context=context or {}
     local held,pending,completions={},0,0
+    local active_books={}
+    for book in pairs(self.in_range or {}) do active_books[book]=true end
+    for _,manifest in ipairs(self.state.manifests) do for _,part in ipairs(manifest.parts) do
+        if self:included(part.book,part.start) then active_books[part.book]=true end
+    end end
+    for _,event in ipairs(self.state.completions) do if self:included(event.book,event.time) then active_books[event.book]=true end end
     local function hold(book,reason)
+        if self.state.excluded[book] or ((self.state.history_start or 0)>0 and not active_books[book]) then return end
         held[book]=held[book] or {title=(self.state.meta[book] or {}).title or "Unidentified book",reasons={},seen={}}
         local item=held[book]
         if not item.seen[reason] then item.seen[reason]=true;item.reasons[#item.reasons+1]=reason end
@@ -100,7 +139,7 @@ function Sync:status(context)
     for book in pairs(self.state.creates) do hold(book,friendlyIssue("Uncertain book creation")) end
     for _,manifest in ipairs(self.state.manifests) do
         for _,part in ipairs(manifest.parts) do
-            if not part.id then
+            if not part.id and self:included(part.book,part.start) then
                 pending=pending+1
                 if part.error or part.uncertain then hold(part.book,friendlyIssue(part.error or "outcome is uncertain"))
                 elseif self.check_complete and not held[part.book] then hold(part.book,"Reading is still waiting. Use Retry failed items.") end
@@ -108,7 +147,7 @@ function Sync:status(context)
         end
     end
     for _,event in ipairs(self.state.completions) do
-        if not event.done then
+        if not event.done and self:included(event.book,event.time) then
             completions=completions+1
             if event.wait_for_close then hold(event.book,"Close this book to send its finished date.")
             elseif self.check_complete then hold(event.book,"Its finished date is waiting for earlier reading to sync.") end
@@ -117,35 +156,53 @@ function Sync:status(context)
     local items={}
     for key,item in pairs(held) do item.key=key;table.sort(item.reasons);items[#items+1]=item end
     table.sort(items,function(a,b) if a.title==b.title then return a.key<b.key end;return a.title<b.title end)
-    local status={held=items}
-    local clean=self.check_complete and #items==0 and pending==0 and completions==0
+    local excluded=0
+    if next(self.state.excluded) then
+        local books=self.source:listBooks()
+        if books then
+            local seen={}
+            for _,book in ipairs(books) do
+                if self.state.excluded[book.book] and not seen[book.book] then
+                    excluded=excluded+1;seen[book.book]=true
+                end
+            end
+        else excluded=nil end
+    end
+    local status={held=items,excluded=excluded}
+    local active=context.running or context.scheduled
+    local clean=self.check_complete and #items==0 and pending==0 and completions==0 and not active
     local err=context.error or self.last_error
-    if not self.state.enabled then
-        status.heading,status.message="Paused","Sync is paused. Enable Readwise sync to continue. Your reading is kept."
-    elseif context.statistics_enabled==false then
+    if context.statistics_enabled==false then
         status.heading,status.message="Needs attention","Enable KOReader's Reading statistics plugin and recording, then choose Sync now."
     elseif self.state.auth_error then
         status.heading,status.message="Needs attention","Check or replace your Readwise access token, then retry."
-    elseif context.online==false and not clean then
-        status.heading,status.message="Needs attention","Connect Wi-Fi and keep KOReader open to finish syncing."
+    elseif context.online==false and not clean and (self.state.enabled or active or context.error) then
+        status.heading,status.message="Needs attention","Waiting for Wi-Fi. No upload is running. Connect Wi-Fi and keep KOReader open to sync."
     elseif err then
         local phase=context.running and "The check is still in progress. "
             or (self.check_complete and "Finished checking. " or "The check couldn't finish. ")
         status.heading,status.message="Needs attention",phase..friendlyIssue(err)
         if context.scheduled then status.message=status.message.." Another check is scheduled automatically." end
-    elseif context.running or (context.scheduled and not self.check_complete) then
+    elseif active then
         status.heading,status.message="Working","Checking your reading and sending it to Readwise. Keep KOReader open and online."
         if #items>0 then status.message=status.message.." The books below are on hold; other reading can continue." end
     elseif clean then
-        status.heading,status.message="Caught up","Done. All saved reading and finished-book updates are synced. Nothing is on hold."
+        status.heading,status.message="Caught up","Done — nothing is uploading. All included reading and finished-book updates are synced. Nothing is on hold."
         if self.checked_at then status.message=status.message.."\nLast checked at "..os.date("%H:%M",self.checked_at).."." end
     elseif self.check_complete then
-        status.heading,status.message="Needs attention","Finished checking. The books below are still on hold; everything else has synced."
+        status.heading,status.message="Needs attention","Finished checking. No uploads are running. The books below are still on hold; everything else has synced."
     elseif #items>0 then
-        status.heading,status.message="Needs attention","Some books are on hold. Choose Sync now to check the rest."
+        status.heading,status.message="Needs attention","No uploads are running. Some books are on hold. Choose Sync now to check the rest."
     else
-        status.heading,status.message="Working","Reading is waiting to be checked. Choose Sync now, or close your book to start."
+        status.heading,status.message="Idle","No uploads are running. Reading is waiting to be checked. Choose Sync now."
     end
+    if not active and not status.message:find("No uploads are running",1,true) and not status.message:find("nothing is uploading",1,true) then
+        status.message=status.message.."\nNo uploads are running."
+    end
+    status.message=status.message..(self.state.enabled and "\nAutomatic uploads are on." or "\nAutomatic uploads are off.")
+    if excluded==nil then status.message=status.message.."\nExclusion count unavailable. Reading statistics could not be read."
+    elseif excluded>0 then status.message=status.message.."\n"..excluded..(excluded==1 and " book excluded." or " books excluded.") end
+    status.message=status.message.."\nSync history: "..self:historyLabel().."."
     return status
 end
 function Sync:call(method,path,body)
@@ -166,9 +223,15 @@ function Sync:choose(key,id)
     self.state.creates[key]=nil
     self:save()
 end
+function Sync:setExcluded(key,exclude)
+    self.state.excluded[key]=exclude and true or nil
+    self.state.errors[key],self.held[key],self.choices[key]=nil,nil,nil
+    self:rescan()
+    self:save()
+end
 function Sync:reading(key,time)
-    if not self.state.enabled then return end
-    if self.check_complete then self:rescan() end
+    if self.check_complete and self:included(key,time) then self:rescan() end
+    if self:included(key,time) then self.in_range[key]=true end
     local reads=self.state.readthroughs[key] or {}
     if #reads==0 then
         local read={start=time}
@@ -185,7 +248,6 @@ function Sync:reread(key,time)
     self:save()
 end
 function Sync:complete(key,time,wait_for_close)
-    if not self.state.enabled then return end
     local events=self.state.completions
     for i=#events,1,-1 do
         if events[i].book==key then
@@ -196,13 +258,14 @@ function Sync:complete(key,time,wait_for_close)
         end
     end
     events[#events+1]={book=key,time=time,wait_for_close=wait_for_close or nil}
-    self.check_complete=false
+    if self:included(key,time) then self.check_complete=false end
     local reads=self.state.readthroughs[key] or {}
     if reads[#reads] then reads[#reads].completed=time end
     self:save()
 end
 
 function Sync:link(key,meta)
+    if self.state.excluded[key] then return false end
     if self.state.book_keys[meta.md5]==false then
         self.state.errors[key]="Conflicting saved book identities need review.";return false
     end
@@ -295,7 +358,15 @@ function Sync:finishRows(manifest)
     end
     if changed then self:save() end
 end
-function Sync:part(manifest,part)
+function Sync:markReadingSynced(part)
+    local reads=self.state.readthroughs[part.book] or {}
+    for n=#reads,1,-1 do
+        local read=reads[n]
+        if part.start>=read.start and (not read.completed or part.start<read.completed) then read.synced=true;return end
+    end
+end
+function Sync:preparePart(manifest,part)
+    if not self:included(part.book,part.start) then return end
     local refs={}
     for _,row in ipairs(manifest.rows) do
         for _,ref in ipairs(part.refs) do if ref.id==row.id then refs[#refs+1]=row;break end end
@@ -324,9 +395,10 @@ function Sync:part(manifest,part)
         end
     end
     if #exact==1 and type(exact[1].id)=="number" then
-        part.id,part.uncertain,part.error=exact[1].id,nil,nil;self:save();self:finishRows(manifest);return
+        part.id,part.uncertain,part.error=exact[1].id,nil,nil
+        self:markReadingSynced(part);self:save();self:finishRows(manifest);return
     end
-    if #exact>1 or overlap or part.uncertain then
+    if #exact>1 or overlap or (part.uncertain and not self.retry_uncertain[part]) then
         part.error="Uncertain or overlapping session: retained for reconciliation; not resent."
         self.state.errors[part.book]=part.error;self.held[part]=true;self:save();return
     end
@@ -341,7 +413,8 @@ function Sync:part(manifest,part)
         self.state.errors[part.book]="New reading after completion needs Start reread; source retained."
         self.held[part]=true;return
     end
-    if read and not read.completed and part.start>=read.start and not part.reading_applied then
+    if read and not read.completed and part.start>=read.start and not part.reading_applied
+        and (book.status~="currently_reading" or not value(book.started_reading_at)) then
         if book.status=="finished" and not read.explicit then
             self.state.errors[part.book]="Finished book: use Start reread before uploading new reading."
             self.held[part]=true;return
@@ -356,27 +429,86 @@ function Sync:part(manifest,part)
         else self.state.errors[part.book]=update_error or "Reading shelf update was rejected.";self.held[part]=true end
         return
     end
-    part.uncertain=true;self:save()
-    local result,create_error,status=self:call("POST","/sessions",{items={payload}})
-    local item=result and #result.results==1 and result.results[1]
-    if item and type(item.session_id)=="number" and item.status=="created" then
-        part.id,part.uncertain,part.error=item.session_id,nil,nil
-        local remote={}
-        for k,v in pairs(payload) do remote[k]=v end
-        remote.id=item.session_id;sessions[#sessions+1]=remote
-        self:save();self:finishRows(manifest)
-    else
-        if (item and item.status=="error") or (status and status>=400 and status<500) then part.uncertain=nil end
-        part.error=create_error or "Session creation was rejected or its outcome is uncertain."
-        self.state.errors[part.book]=part.error;self.held[part]=true;self:save()
+    return payload,sessions
+end
+
+function Sync:part(manifest,part)
+    local payload,sessions=self:preparePart(manifest,part)
+    if not payload then return end
+    local parts,items={part},{payload}
+    local candidates,cutoff={},math.huge
+    for _,other in ipairs(self.state.manifests) do
+        for _,candidate in ipairs(other.parts) do
+            if candidate.book==part.book and not candidate.id and candidate~=part and self:included(candidate.book,candidate.start) then
+                if other==manifest then candidates[#candidates+1]=candidate
+                else cutoff=math.min(cutoff,candidate.start) end
+            end
+        end
     end
+    table.sort(candidates,function(a,b) return a.start<b.start end)
+    for _,candidate in ipairs(candidates) do
+        if #parts==10 or candidate.start>=cutoff or self.held[candidate] or candidate.start<parts[#parts].finish then break end
+        local boundary=false
+        for _,event in ipairs(self.state.completions) do
+            if event.book==part.book and event.time>part.start and event.time<=candidate.start then boundary=true end
+        end
+        for _,read in ipairs(self.state.readthroughs[part.book] or {}) do
+            if read.start>part.start and read.start<=candidate.start then boundary=true end
+        end
+        if boundary then break end
+        local next_payload=self:preparePart(manifest,candidate)
+        if self.did_request then return end
+        if not next_payload then break end
+        parts[#parts+1],items[#items+1]=candidate,next_payload
+    end
+    for _,pending in ipairs(parts) do self.retry_uncertain[pending]=nil;pending.uncertain=true end
+    -- call() durably saves every selected uncertainty marker before starting HTTP.
+    local result,create_error,status=self:call("POST","/sessions",{items=items})
+    local aligned=result and #result.results==#parts
+    for index,pending in ipairs(parts) do
+        local item=aligned and result.results[index]
+        if type(item)=="table" and type(item.session_id)=="number" and (item.status=="created" or item.status=="existing") then
+            pending.id,pending.uncertain,pending.error=item.session_id,nil,nil
+            self:markReadingSynced(pending)
+            local remote={}
+            for k,v in pairs(items[index]) do remote[k]=v end
+            remote.id=item.session_id;sessions[#sessions+1]=remote
+        else
+            if (type(item)=="table" and item.status=="error") or (status and status>=400 and status<500) then pending.uncertain=nil end
+            pending.error=create_error or "Session creation was rejected or its outcome is uncertain."
+            self.state.errors[pending.book]=pending.error;self.held[pending]=true
+        end
+    end
+    self:save()
+    self:finishRows(manifest)
 end
 
 function Sync:completion(event)
+    if not self:included(event.book,event.time) then return end
+    local reads=self.state.readthroughs[event.book] or {}
+    local latest=reads[#reads]
+    local superseded=latest and latest.synced and latest.start>event.time
+    for _,later in ipairs(self.state.completions) do
+        if later.book==event.book and later.done and later.time>event.time then superseded=true end
+    end
+    if superseded then event.done=true;self:save();return end
     if self.held[event.book] or self.state.errors[event.book] then return end
     local id=self.state.maps[event.book]
     if not id then
         self.held[event.book]=true;self.state.errors[event.book]="Completion needs a linked book and native metadata.";return
+    end
+    if latest and latest.start>event.time then
+        local remote,err=self:sessionList(id)
+        if not remote then
+            if err then self.state.errors[event.book]=err;self.held[event.book]=true end
+            return
+        end
+        for _,session in ipairs(remote) do
+            if session.book_id==id and (not session.is_deleted or session.is_deleted==JSON.util.null)
+                and type(session.started_at)=="string" and session.started_at>=utc(latest.start) then
+                event.done=true;self:save();return
+            end
+        end
     end
     local update={id=id,status="finished",finished_reading_at=utc(event.time)}
     local result,err=self:call("PATCH","/books",{items={update}})
@@ -387,10 +519,10 @@ function Sync:completion(event)
     else self.state.errors[event.book]=err or "Completion update was rejected.";self.held[event.book]=true end
 end
 
-function Sync:step()
+function Sync:step(manual)
     self.delay=.1
     self.did_request=false
-    if not self.state.enabled or self.state.auth_error then return false end
+    if (not self.state.enabled and not manual) or self.state.auth_error then return false end
     if not self.library_done then
         local result=self:call("GET",self.library_next)
         if not result then return false end
@@ -404,7 +536,7 @@ function Sync:step()
     local blocked,earliest={},{}
     for _,manifest in ipairs(self.state.manifests) do
         for _,part in ipairs(manifest.parts) do
-            if not part.id and (not earliest[part.book] or part.start<earliest[part.book].start) then earliest[part.book]=part end
+            if not part.id and self:included(part.book,part.start) and (not earliest[part.book] or part.start<earliest[part.book].start) then earliest[part.book]=part end
         end
     end
     for book,part in pairs(earliest) do if self.held[part] then blocked[book]=true end end
@@ -416,7 +548,7 @@ function Sync:step()
                 if earliest[part.book]==part and not self.held[part] and not blocked[part.book] then
                     local waiting=false
                     for _,event in ipairs(self.state.completions) do
-                        if not event.done and not event.wait_for_close and event.book==part.book and event.time<=part.start
+                        if self:included(event.book,event.time) and not event.done and not event.wait_for_close and event.book==part.book and event.time<=part.start
                             and not self.state.errors[event.book] and not self.held[event.book] then
                             -- A close-flushed row may be behind the old cursor, even when manifests already exist.
                             if self.pending or (not self.scan_done and (not self.cursor or self.cursor.time<event.time)) then
@@ -441,15 +573,21 @@ function Sync:step()
     end
     if self.pending then
         local rows=self.pending
+        local covered=H.covered(rows,self.state.excluded,self.state.history_start)
         for _,row in ipairs(rows) do
-            if row.identity_error then row.context=true;self.state.errors[row.book]=row.identity_error end
-            if row.source_key and self.state.ack_sources[row.source_key] and self.state.ack_sources[row.source_key]~=row.key then
-                row.context=true
-                self.state.errors[row.book]="Already uploaded native row changed; not exporting it again automatically."
+            local included=self:included(row.book,row.start_time)
+            if included then self.in_range[row.book]=true end
+            if included and row.identity_error then row.context=true;self.state.errors[row.book]=row.identity_error end
+            if included and row.source_key and self.state.ack_sources[row.source_key] and self.state.ack_sources[row.source_key]~=row.key then
+                local container=covered[row.key]
+                if not (container and self.state.acks[container.key] and self.state.ack_sources[row.source_key]==container.key) then
+                    row.context=true
+                    self.state.errors[row.book]="Already uploaded native row changed; not exporting it again automatically."
+                end
             end
             local meta=self.state.meta[row.book] or {title=row.title,authors=row.authors,md5=row.md5}
             self.state.meta[row.book]=meta
-            if not row.context and not self.state.acks[row.key] and not self.held[row.book] then
+            if included and not row.context and not self.state.acks[row.key] and not self.held[row.book] then
                 local linked=self:link(row.book,meta)
                 if linked==nil then return true end
                 if not linked then self.held[row.book]=true end
@@ -468,13 +606,16 @@ function Sync:step()
             boundaries[book]=boundaries[book] or {}
             for _,read in ipairs(reads) do table.insert(boundaries[book],read.start) end
         end
-        local manifest,errors=H.plan(rows,used,self.gap or 30,boundaries)
+        local manifest,errors=H.plan(rows,used,self.gap or 30,boundaries,self.state.excluded,self.state.history_start)
         for _,row in ipairs(rows) do if errors[row.key] then self.state.errors[row.book]=errors[row.key] end end
-        if #manifest.parts>0 then self.state.manifests[#self.state.manifests+1]=manifest end
-        self.pending=nil;self:save();return true
+        if #manifest.parts>0 then
+            self.state.manifests[#self.state.manifests+1]=manifest
+            self:save()
+        end
+        self.pending=nil;return true
     end
     for _,event in ipairs(self.state.completions) do
-        if not event.done and not event.wait_for_close and not blocked[event.book] and not self.held[event.book] and not self.state.errors[event.book] then
+        if self:included(event.book,event.time) and not event.done and not event.wait_for_close and not blocked[event.book] and not self.held[event.book] and not self.state.errors[event.book] then
             if not self.state.maps[event.book] then
                 local linked=self:link(event.book,self.state.meta[event.book] or {})
                 if linked==nil then return true end

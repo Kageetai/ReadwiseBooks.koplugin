@@ -8,8 +8,11 @@ import zipfile
 class PackageTest(unittest.TestCase):
     def test_zip_contains_only_installable_source(self):
         with tempfile.TemporaryDirectory() as folder:
-            output = pathlib.Path(folder) / "plugin.zip"
-            subprocess.run(["python3", "scripts/package.py", str(output)], check=True)
+            output = pathlib.Path(folder) / "plugin build.zip"
+            with zipfile.ZipFile(output, "w") as archive:
+                archive.writestr("stale-settings.lua", "must not survive a rebuild")
+            script = pathlib.Path("scripts/package.py").resolve()
+            subprocess.run(["python3", str(script), output.name], cwd=folder, check=True)
             with zipfile.ZipFile(output) as archive:
                 self.assertEqual(set(archive.namelist()), {
                     "readwisebook.koplugin/_meta.lua",
@@ -18,6 +21,7 @@ class PackageTest(unittest.TestCase):
                     "readwisebook.koplugin/readwisebook_history.lua",
                     "readwisebook.koplugin/readwisebook_source.lua",
                     "readwisebook.koplugin/readwisebook_sync.lua",
+                    "readwisebook.koplugin/readwisebook_worker.lua",
                     "readwisebook.koplugin/README.md",
                 })
                 self.assertIsNone(archive.testzip())

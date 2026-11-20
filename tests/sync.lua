@@ -6,6 +6,7 @@ return function(test, equal)
         local created, calls, saves, saved = {}, {}, 0
         state = state or { enabled = true }
         local source = {
+            listBooks = function() return rows end,
             scan = function() return rows,nil,nil,true end,
             load = function(_, refs)
                 local found = {}
@@ -17,21 +18,32 @@ return function(test, equal)
             end,
         }
         local remote = options.remote or {}
+        local function record(body,result)
+            for i,item in ipairs(result and result.results or {}) do
+                if type(item)=="table" and item.status=="created" and body.items[i] then
+                    local p=body.items[i]
+                    local copy=JSON.decode(JSON.encode(p));copy.id=item.session_id
+                    remote[#remote+1]=copy;created[#created+1]=p
+                end
+            end
+        end
         local function request(method,path,body)
             calls[#calls+1] = { method=method,path=path,body=body }
             if options.request then
                 local handled,a,b,c = options.request(method,path,body,remote)
-                if handled then return a,b,c end
+                if handled then
+                    if method=="POST" and path=="/sessions" then record(body,a) end
+                    return a,b,c
+                end
             end
             if method == "GET" and path:find("/books",1,true) then
                 return { results=options.books or {{id=8,title="Title",author="Author",status="finished"}},next=JSON.util.null }
             elseif method == "GET" then return { results=remote,next=JSON.util.null }
             elseif method == "POST" and path == "/sessions" then
-                local p = body.items[1]
-                local item = JSON.decode(JSON.encode(p)); item.id = 100+#created
-                remote[#remote+1] = item
-                created[#created+1] = p
-                return {results={{status="created",session_id=item.id}}}
+                local results={}
+                for _ in ipairs(body.items) do results[#results+1]={status="created",session_id=100+#created+#results} end
+                record(body,{results=results})
+                return {results=results}
             elseif method == "PATCH" then return {results={{status="updated",id=body.items[1].id}}}
             end
             error("unexpected "..method.." "..path)
@@ -42,9 +54,9 @@ return function(test, equal)
             if options.fail_save and options.fail_save(saves) then error("disk full") end
         end
         local engine = Sync.new(state,source,request,persist)
-        local function drain()
-            engine:begin()
-            for _=1,200 do if not engine:step() then return end end
+        local function drain(manual,retry_parts)
+            engine:begin(retry_parts)
+            for _=1,200 do if not engine:step(manual) then return end end
             error("drain did not finish")
         end
         return engine,drain,created,calls,function() return saved end
@@ -53,6 +65,327 @@ return function(test, equal)
         return {rowid=id,key="row"..id,book=book or "a",title="Title",authors="Author",page=id,total_pages=100,
             start_time=start or 1000,duration=duration or 20}
     end
+    local function uncertainFixture(options,rows)
+        rows=rows or {row(1)}
+        local manifest=H.plan(rows,{},30)
+        for _,part in ipairs(manifest.parts) do part.uncertain=true end
+        local state={enabled=false,maps={a=8,b=8},manifests={manifest}}
+        return fixture(rows,options,state)
+    end
+    test("contained source artifacts sync once and remain covered after restart",function()
+        local outer,inner=row(1,1000,15),row(2,1010,4)
+        outer.page,inner.page=4,4
+        local e,drain,created=fixture({outer,inner},{},{enabled=true,maps={a=8},errors={a="Overlapping source spans need review."}})
+        drain();equal(#created,1);equal(created[1].paused_seconds,0)
+        equal(created[1].started_at,"1970-01-01T00:16:40Z");equal(created[1].ended_at,"1970-01-01T00:16:55Z")
+        assert(e.state.acks.row1 and not e.state.acks.row2);equal(e:status({}).heading,"Caught up")
+        drain();equal(#created,1)
+        local restored,again,uploaded=fixture({outer,inner},{},JSON.decode(JSON.encode(e.state)))
+        again();equal(#uploaded,0);equal(restored:status({}).heading,"Caught up")
+        equal(inner.duration,4);equal(outer.duration,15)
+    end)
+    test("containment cannot rewrite an uncertain frozen session or bypass a remote overlap",function()
+        local outer,inner=row(1,1000,15),row(2,1010,4)
+        outer.page,inner.page=4,4
+        local manifest=H.plan({inner},{},30);manifest.parts[1].uncertain=true
+        local payload=assert(H.payload(manifest.parts[1],{[2]=inner},8,"Europe/Berlin"))
+        local frozen,drain,created=fixture({outer,inner},{},{enabled=true,maps={a=8},manifests={manifest}})
+        drain();equal(#created,0);assert(manifest.parts[1].uncertain)
+        equal(manifest.parts[1].start,1010);equal(manifest.parts[1].refs[1].id,2)
+        equal(frozen:status({}).heading,"Needs attention")
+        payload.id=99
+        outer.context,inner.context=nil,nil
+        local e,check,uploaded=fixture({outer,inner},{remote={payload}},{enabled=true,maps={a=8},acks={row2=true}})
+        check();equal(#uploaded,0);assert(not e.state.acks.row1)
+        equal(e:status({}).heading,"Needs attention")
+    end)
+    test("same-start artifacts bypass source-change holds only for the confirmed containing fingerprint",function()
+        for _,prior in ipairs{"row1","changed-old-row"} do
+            local outer,inner=row(1,1000,15),row(2,1000,4)
+            outer.page,inner.page=4,4;outer.source_key,inner.source_key="same","same"
+            local e,drain,created=fixture({outer,inner},{},{enabled=true,maps={a=8},acks={row1=true},ack_sources={same=prior}})
+            drain();equal(#created,0);assert(not e.state.acks.row2)
+            if prior=="row1" then equal(e:status({}).heading,"Caught up")
+            else assert(e.state.errors.a:find("changed",1,true));equal(e:status({}).heading,"Needs attention") end
+        end
+    end)
+    test("history choices save a fixed cutoff and selecting the same mode does not move it",function()
+        local e=fixture({})
+        e:setHistoryRange("future",40000000);equal(e.state.history_start,40000000)
+        e:setHistoryRange("future",50000000);equal(e.state.history_start,40000000)
+        e:setHistoryRange("30days",40000000);equal(e.state.history_start,37408000)
+        e:setHistoryRange("365days",40000000);equal(e.state.history_start,8464000)
+        e:setHistoryRange("all",40000000);equal(e.state.history_start,0)
+        assert(not pcall(e.setHistoryRange,e,"invalid",40000000))
+        equal(e.state.history_range,"all")
+    end)
+    test("history cutoff skips old source errors, creation and completion but includes its exact boundary",function()
+        local a,b=row(1,1000,2000),row(2,2000,20,"b")
+        a.title,a.authors="Old manual","N/A"
+        local e,drain,created,calls=fixture({a,b},{},{enabled=true,maps={b=8}})
+        e:complete("a",1500);e:complete("b",2500)
+        e:setHistoryRange("future",2000)
+        drain();equal(#created,1);equal(created[1].started_at,"1970-01-01T00:33:20Z")
+        assert(not e.state.acks.row1 and e.state.acks.row2)
+        assert(not e.state.completions[1].done and e.state.completions[2].done)
+        equal(e:status({}).heading,"Caught up");equal(#e:status({}).held,0)
+        for _,call in ipairs(calls) do assert(not (call.method=="POST" and call.path=="/books")) end
+    end)
+    test("narrowing history keeps frozen uncertainty and widening never resends confirmed reading",function()
+        local rows={row(1,1000),row(2,3000)}
+        local manifest=H.plan(rows,{},30);manifest.parts[1].uncertain=true
+        local e,drain,created,_,saved=fixture(rows,{},{enabled=true,maps={a=8},manifests={manifest}})
+        e:setHistoryRange("future",2000)
+        drain();equal(#created,1);assert(e.state.acks.row2 and not e.state.acks.row1)
+        local old=manifest.parts[1];assert(old.uncertain and not old.id)
+        equal(e:status({}).heading,"Caught up")
+        local restored,run,new=fixture(rows,{},saved())
+        equal(restored.state.history_start,2000)
+        restored:setHistoryRange("all",4000)
+        run();equal(#new,0);assert(old.uncertain)
+        local pending=restored.state.manifests[1].parts[1]
+        run(true,{pending});equal(#new,1);assert(restored.state.acks.row1 and restored.state.acks.row2)
+    end)
+    test("cutoff skips a crossing frozen part without clipping its saved boundaries",function()
+        local rows={row(1,1000),row(2,1025)}
+        local manifest=H.plan(rows,{},30);local original=JSON.encode(manifest)
+        local e,drain,created=fixture(rows,{},{enabled=true,maps={a=8},manifests={manifest}})
+        e:setHistoryRange("future",1020);drain()
+        equal(#created,0);equal(JSON.encode(manifest),original)
+        assert(not e.state.acks.row1 and not e.state.acks.row2)
+        equal(e:status({}).heading,"Caught up")
+    end)
+    test("future-only cutoff survives restart and includes later offline reading",function()
+        local rows={row(1,1000),row(2,2000)}
+        local e,drain,created,_,saved=fixture(rows,{},{enabled=false,maps={a=8}})
+        e:setHistoryRange("future",2000);drain(true)
+        equal(#created,1)
+        rows[#rows+1]=row(3,4000)
+        local restored,run,new=fixture(rows,{},saved())
+        run(true);equal(#new,1)
+        equal(new[1].started_at,"1970-01-01T01:06:40Z")
+        equal(restored.state.history_start,2000);equal(restored.state.enabled,false)
+        assert(not restored.state.acks.row1 and restored.state.acks.row2 and restored.state.acks.row3)
+    end)
+    test("old uncertain book creation is hidden until the selected range contains reading for it",function()
+        for _,start in ipairs{1000,2000} do
+            local e,drain,created=fixture({row(1,start)},{books={}},{enabled=true,creates={a=true}})
+            e:setHistoryRange("future",2000);drain();equal(#created,0)
+            if start<2000 then equal(e:status({}).heading,"Caught up")
+            else equal(e:status({}).heading,"Needs attention");assert(e.state.creates.a) end
+        end
+    end)
+    test("widening history cannot overwrite a newer confirmed completion",function()
+        local e,drain,_,calls=fixture({},{},{enabled=true,maps={a=8},
+            completions={{book="a",time=1000},{book="a",time=3000,done=true}}})
+        e:setHistoryRange("future",2000);drain()
+        e:setHistoryRange("all",4000);drain()
+        for _,call in ipairs(calls) do assert(call.method~="PATCH") end
+        assert(e.state.completions[1].done)
+    end)
+    test("widening history cannot mark an already-synced reread finished",function()
+        local e,drain,_,calls=fixture({row(1,3000)},{},{enabled=true,maps={a=8},
+            completions={{book="a",time=1000}},readthroughs={a={{start=2500,explicit=true}}}})
+        e:setHistoryRange("future",2000);drain()
+        local before=#calls
+        e:setHistoryRange("all",4000);drain()
+        for n=before+1,#calls do assert(calls[n].method~="PATCH") end
+        assert(e.state.completions[1].done)
+    end)
+    test("older completion checks remote reread history when its local confirmation marker is missing",function()
+        local e,drain,_,calls=fixture({},
+            {books={{id=8,status="currently_reading"}},remote={{id=99,book_id=8,started_at="1970-01-01T00:50:00Z"}}},
+            {enabled=true,maps={a=8},completions={{book="a",time=1000}},readthroughs={a={{start=2500,explicit=true}}}})
+        e:setHistoryRange("all",4000);drain()
+        for _,call in ipairs(calls) do assert(call.method~="PATCH") end
+        assert(e.state.completions[1].done)
+    end)
+    test("older completion stays held when newer remote reading cannot be checked",function()
+        local e,drain,_,calls=fixture({}, {request=function(method,path)
+            if method=="GET" and path:find("/sessions",1,true) then return true,nil,"Offline" end
+        end}, {enabled=true,maps={a=8},completions={{book="a",time=1000}},
+            readthroughs={a={{start=2500,explicit=true}}}})
+        e:setHistoryRange("all",4000);drain()
+        for _,call in ipairs(calls) do assert(call.method~="PATCH") end
+        assert(not e.state.completions[1].done);equal(e.state.errors.a,"Offline")
+    end)
+    test("session batches cap at ten with durable uncertainty and bounded full-state saves",function()
+        local rows={};for n=1,25 do rows[n]=row(n,1000+(n-1)*60) end
+        local durable,saves,sizes=nil,0,{}
+        local e,drain,created=fixture(rows,{request=function(method,path,body)
+            if method=="POST" and path=="/sessions" then
+                sizes[#sizes+1]=#body.items
+                local uncertain=0
+                for _,part in ipairs(durable.manifests[1].parts) do if part.uncertain and not part.id then uncertain=uncertain+1 end end
+                equal(uncertain,#body.items)
+            end
+            return false
+        end},{enabled=true,maps={a=8}})
+        e.persist=function() saves=saves+1;durable=JSON.decode(JSON.encode(e.state)) end
+        drain()
+        equal(#sizes,3);equal(sizes[1],10);equal(sizes[2],10);equal(sizes[3],5)
+        equal(#created,25);assert(saves<=11,"full-state saves should be bounded per batch")
+        for n=1,25 do assert(durable.acks["row"..n]) end
+    end)
+    test("excluded books skip creation, sessions and completion without blocking other books",function()
+        local a,b=row(1),row(2,1100,20,"b")
+        a.title,a.authors="KOReader Quickstart Guide","N/A"
+        b.title="Other"
+        local e,drain,created,calls=fixture({a,b},{books={{id=8,title="Other",author="Author",status="finished"}}},
+            {enabled=true,excluded={a=true},creates={a=true}})
+        e:complete("a",2000)
+        drain();equal(#created,1);assert(e.state.acks.row2 and not e.state.acks.row1)
+        assert(not e.state.completions[1].done)
+        local status=e:status({})
+        equal(status.heading,"Caught up");equal(#status.held,0);equal(status.excluded,1)
+        for _,call in ipairs(calls) do assert(call.method~="PATCH" and not (call.method=="POST" and call.path=="/books")) end
+        e:reading("a",3000);e:complete("a",4000)
+        equal(e:status({}).heading,"Caught up")
+    end)
+    test("exclusion persists and retains frozen uncertainty for safe re-inclusion",function()
+        local e,drain,created,_,saved=uncertainFixture()
+        e:setExcluded("a",true)
+        drain(true);equal(#created,0)
+        local restored,run,new=fixture({row(1)},{},saved())
+        run(true);equal(#new,0);assert(restored.state.excluded.a)
+        local part=restored.state.manifests[1].parts[1]
+        assert(part.uncertain and not restored.state.acks.row1)
+        restored:setExcluded("a",false)
+        run(true);equal(#new,0)
+        run(true,{part});equal(#new,1);assert(restored.state.acks.row1)
+    end)
+    test("mixed batch results preserve successes and retry only rejected items after restart",function()
+        local rows={row(1,1000),row(2,1100),row(3,1200)}
+        local remote={}
+        local e,drain,created,_,saved=fixture(rows,{remote=remote,request=function(method,path,body)
+            if method=="POST" and path=="/sessions" and #body.items==3 then
+                return true,{results={{status="created",session_id=501},{status="error"},{status="created",session_id=503}}}
+            end
+            return false
+        end})
+        drain();equal(#created,2)
+        assert(e.state.acks.row1 and not e.state.acks.row2 and e.state.acks.row3)
+        local restored,run,new=fixture(rows,{remote=remote},saved())
+        run();equal(#new,1);equal(new[1].started_at,"1970-01-01T00:18:20Z")
+        assert(restored.state.acks.row1 and restored.state.acks.row2 and restored.state.acks.row3)
+    end)
+    test("lost batch responses reconcile received items and hold missing items without replay",function()
+        local rows={row(1,1000),row(2,1100),row(3,1200)}
+        local remote={}
+        local _,drain,_,_,saved=fixture(rows,{remote=remote,request=function(method,path,body)
+            if method=="POST" and path=="/sessions" then
+                equal(#body.items,3)
+                for n=1,2 do local p=JSON.decode(JSON.encode(body.items[n]));p.id=600+n;remote[#remote+1]=p end
+                return true,nil,"response lost"
+            end
+            return false
+        end})
+        drain()
+        local e,run,new=fixture(rows,{remote=remote},saved())
+        run();equal(#new,0)
+        assert(e.state.acks.row1 and e.state.acks.row2 and not e.state.acks.row3)
+        local missing=e.state.manifests[1].parts[3]
+        assert(missing.uncertain)
+        run(true,{missing});equal(#new,1);assert(e.state.acks.row3)
+    end)
+    test("a truncated batch result leaves every unmatched outcome uncertain",function()
+        local rows={row(1,1000),row(2,1100)}
+        local remote={}
+        local e,drain,_,_,saved=fixture(rows,{remote=remote,request=function(method,path)
+            if method=="POST" and path=="/sessions" then return true,{results={{status="created",session_id=701}}} end
+            return false
+        end})
+        drain();assert(not e.state.acks.row1 and not e.state.acks.row2)
+        for _,part in ipairs(e.state.manifests[1].parts) do assert(part.uncertain) end
+        local restored,run,new=fixture(rows,{remote=remote},saved())
+        run();equal(#new,0);assert(restored.state.acks.row1 and not restored.state.acks.row2)
+    end)
+    test("batches preserve intervening-manifest chronology",function()
+        local rows={row(1,1000),row(2,2000),row(3,3000)}
+        local state={enabled=true,maps={a=8},manifests={(H.plan({rows[1],rows[3]},{},30)),(H.plan({rows[2]},{},30))}}
+        local _,drain,created=fixture(rows,{},state)
+        drain();equal(#created,3)
+        equal(created[1].started_at,"1970-01-01T00:16:40Z")
+        equal(created[2].started_at,"1970-01-01T00:33:20Z")
+        equal(created[3].started_at,"1970-01-01T00:50:00Z")
+    end)
+    test("batches stop at completion and reread boundaries without repeated shelf writes",function()
+        local e,drain,_,calls=fixture({row(1,1000),row(2,3000),row(3,3100)})
+        e:reading("a",900);e:complete("a",2000);e:reread("a",2500)
+        drain()
+        local sizes,reading,finished,second={},0
+        for index,call in ipairs(calls) do
+            if call.method=="PATCH" and call.body.items[1].status=="currently_reading" then reading=reading+1 end
+            if call.method=="PATCH" and call.body.items[1].status=="finished" then finished=index end
+            if call.method=="POST" and call.path=="/sessions" then sizes[#sizes+1]=#call.body.items;if #sizes==2 then second=index end end
+        end
+        equal(#sizes,2);equal(sizes[1],1);equal(sizes[2],2)
+        equal(reading,1);assert(finished<second)
+    end)
+    test("explicit retry checks fresh sessions and resends a missing upload once",function()
+        local e,drain,created,calls=uncertainFixture()
+        local part=e.state.manifests[1].parts[1]
+        drain(true);equal(#created,0)
+        e.sessions[8]={done=true,items={}}
+        local before=#calls
+        drain(true,{part});equal(#created,1)
+        equal(calls[before+1].method,"GET");assert(calls[before+2].path:find("/sessions",1,true))
+        assert(e.state.acks.row1);equal(e.state.enabled,false)
+        drain(true);equal(#created,1)
+    end)
+    test("retry approval covers only selected parts and is lost after an uncertain response",function()
+        local attempts=0
+        local options={request=function(method)
+            if method=="POST" then attempts=attempts+1;return true,nil,"response lost" end
+            return false
+        end}
+        local rows={row(1),row(2,1100,20,"b")}
+        local e,drain,_,_,saved=uncertainFixture(options,rows)
+        local part=e.state.manifests[1].parts[1]
+        drain(true,{part});equal(attempts,1)
+        drain(true);equal(attempts,1)
+        assert(part.uncertain and not e.state.acks.row1 and not e.state.acks.row2)
+        local _,run=fixture(rows,options,saved())
+        run(true);equal(attempts,1)
+    end)
+    test("approved retries still reconcile matches and reject overlaps or failed lookups",function()
+        local exact={id=99,book_id=8,started_at="1970-01-01T00:16:40Z",ended_at="1970-01-01T00:17:00Z",
+            paused_seconds=0,format="ebook",percent_at_start=0,percent_at_end=.01,
+            device={model="Palma 2",vendor="ONYX",type="Handset"}}
+        local overlap=JSON.decode(JSON.encode(exact));overlap.percent_at_end=.02
+        for _,options in ipairs({{remote={exact}},{remote={exact,exact}},{remote={overlap}},
+            {request=function(method,path) if method=="GET" and path:find("/sessions",1,true) then return true,nil,"offline" end;return false end}}) do
+            local e,drain,created=uncertainFixture(options)
+            local part=e.state.manifests[1].parts[1]
+            drain(true,{part});equal(#created,0)
+            if options.remote and #options.remote==1 and options.remote[1]==exact then assert(e.state.acks.row1)
+            else assert(part.uncertain and not e.state.acks.row1) end
+        end
+    end)
+    test("approved retries wait for every session page before deciding to resend",function()
+        local lookups=0
+        local e,drain,created=uncertainFixture({request=function(method,path)
+            if method=="GET" and path:find("/sessions",1,true) then
+                lookups=lookups+1
+                if lookups==1 then return true,{results={},next="/sessions?cursor=next"} end
+                return true,nil,"second page failed"
+            end
+            return false
+        end})
+        drain(true,{e.state.manifests[1].parts[1]})
+        equal(lookups,2);equal(#created,0)
+    end)
+    test("controlled retry persists uncertainty before any remote write",function()
+        local e,_,created,calls=uncertainFixture()
+        local part=e.state.manifests[1].parts[1]
+        e:begin({part})
+        e.persist=function() error("disk full") end
+        local failed=false
+        for _=1,20 do if not pcall(e.step,e,true) then failed=true;break end end
+        assert(failed and part.uncertain)
+        equal(#created,0)
+        for _,call in ipairs(calls) do equal(call.method,"GET") end
+    end)
     test("historical books link globally, upload, and never downgrade finished shelves", function()
         local e,drain,created,calls = fixture({row(1),row(2,1100,20,"b")})
         drain()
@@ -61,6 +394,19 @@ return function(test, equal)
         for _, c in ipairs(calls) do assert(c.method~="PATCH") end
         drain(); equal(#created,2)
     end)
+    test("checking acknowledged history does not rewrite saved sync state",function()
+        local rows={row(1),row(2,1100)}
+        local e,drain,created,calls=fixture(rows)
+        drain()
+        local saves=0
+        e.persist=function() saves=saves+1 end
+        local requests=#calls
+        drain()
+        equal(saves,0)
+        equal(#created,2)
+        equal(#calls,requests+1) -- Only the library check, with no upload or shelf change.
+        assert(e.check_complete and e.state.acks.row1 and e.state.acks.row2)
+    end)
     test("paused sync sends nothing and resumes old and late-flushed rows", function()
         local rows={row(1)}
         local e,drain,created,calls = fixture(rows)
@@ -68,9 +414,42 @@ return function(test, equal)
         rows[#rows+1]=row(2,1100)
         e.state.enabled=true; drain(); equal(#created,2)
     end)
+    test("manual run uploads while automatic sync stays off",function()
+        local e,drain,created,calls=fixture({row(1)},{},{enabled=false})
+        e:reading("a",900);e:complete("a",2000)
+        equal(e.state.readthroughs.a[1].start,900)
+        drain();equal(#calls,0)
+        drain(true);equal(#created,1)
+        equal(e.state.enabled,false)
+        assert(e.state.completions[1].done)
+        local count=#calls
+        drain();equal(#calls,count)
+    end)
+    test("previously held backward reading uploads once and releases completion",function()
+        local rows={row(1,1000),row(2,1025),row(3,1050)}
+        rows[1].page,rows[2].page,rows[3].page=10,8,9
+        local state={enabled=true,acks={row1=true},maps={a=8},
+            errors={a="Backwards navigation needs API validation; source retained."}}
+        local remote={}
+        local e,drain,created,_,saved=fixture(rows,{remote=remote},state)
+        e:complete("a",2000)
+        drain()
+        equal(#created,1)
+        equal(created[1].percent_at_start,.07);equal(created[1].percent_at_end,.09)
+        equal(created[1].paused_seconds,5)
+        assert(e.state.acks.row1 and e.state.acks.row2 and e.state.acks.row3)
+        equal(e.state.errors.a,nil);assert(e.state.completions[1].done)
+        drain();equal(#created,1)
+        local restored,run,new=fixture(rows,{remote=remote},saved())
+        run();equal(#new,0)
+        assert(restored.state.acks.row2 and restored.state.acks.row3)
+    end)
     test("split row retains first success across failure and restart", function()
         local start=os.time{year=2026,month=11,day=1,hour=23,min=59,sec=50}
         local options={request=function(method,path,body)
+            if method=="POST" and path=="/sessions" and #body.items==2 then
+                return true,{results={{status="created",session_id=99},{status="error"}}}
+            end
             if method=="POST" and body.items[1].started_at==os.date("!%Y-%m-%dT%H:%M:%SZ",start+10) then
                 return true,nil,"validation",400
             end
@@ -179,10 +558,14 @@ return function(test, equal)
         local restored,drain,new=fixture({row(1)},{},durable)
         drain();equal(#new,0);assert(restored.state.acks.row1)
     end)
-    test("an uncertain second midnight part reconciles independently",function()
+    test("an uncertain midnight batch item reconciles independently",function()
         local start=os.time{year=2026,month=11,day=1,hour=23,min=59,sec=50}
         local rows,remote={row(1,start,20)},{}
         local _,drain,created,_,saved=fixture(rows,{remote=remote,request=function(method,path,body)
+            if method=="POST" and path=="/sessions" and #body.items==2 then
+                local p=JSON.decode(JSON.encode(body.items[2]));p.id=99;remote[#remote+1]=p
+                return true,{results={{status="created",session_id=98},JSON.util.null}}
+            end
             if method=="POST" and path=="/sessions" and body.items[1].started_at==os.date("!%Y-%m-%dT%H:%M:%SZ",start+10) then
                 local p=JSON.decode(JSON.encode(body.items[1]));p.id=99;remote[#remote+1]=p
                 return true,nil,"lost second response"
@@ -197,6 +580,7 @@ return function(test, equal)
         local e,drain,created,calls=fixture({row(1)},{request=function() return true,nil,"Authentication failed",401 end})
         drain();assert(e.state.auth_error);equal(#created,0);equal(#calls,1)
         drain();equal(#calls,1)
+        drain(true);equal(#calls,1)
     end)
     test("completion waits for native close to flush its active page",function()
         local e,drain,_,calls=fixture({row(1)})

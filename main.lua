@@ -9,6 +9,19 @@ local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local _ = require("gettext")
 local shared = {}
 local SETTINGS_FILE = DataStorage:getSettingsDir() .. "/readwisebook.lua"
+local HISTORY_OPTIONS={
+    {mode="future",text="Future only (from now)"},
+    {mode="30days",text="Last 30 days"},
+    {mode="365days",text="Last 365 days"},
+    {mode="all",text="Entire history"},
+}
+local function resumeRequest(thread,...)
+    local ok=coroutine.resume(thread,...)
+    if not ok then
+        shared.step_active,shared.running=false,false
+        shared.owner.sync_error="Sync stopped to preserve pending work. Check settings storage and plugin compatibility."
+    end
+end
 
 local ReadwiseBooks = WidgetContainer:extend{ name = "readwisebook", is_doc_only = false }
 
@@ -46,17 +59,19 @@ end
 function ReadwiseBooks:addToMainMenu(menu)
     menu.readwisebook = {
         text = _("Readwise Books"),
+        id = "readwisebook",
+        new = true, -- Keep the original placement without KOReader's NEW prefix.
         sub_item_table = {
-            { text=_("Enable Readwise sync"),checked_func=function() return self.state.enabled end,
+            { text=_("Automatic uploads"),checked_func=function() return self.state.enabled end,
                 callback=function() self:toggleSync() end },
-            { text=_("Sync now"),callback=function() self:startSync(true) end },
-            { text=_("Queue status"),callback=function() self:showQueue() end },
-            { text=_("Retry failed items"),callback=function()
-                if self.state.auth_error then self:message("Replace your Readwise token before retrying authentication.")
-                else shared.running=false;self:startSync(true) end
-            end },
+            { text_func=function() return (shared.running or shared.waiting_online) and _("Stop current sync") or _("Sync now") end,
+                callback=function() if shared.running or shared.waiting_online then self:stopSync();self:message("Stopped. No uploads are running. Pending reading is kept.") else self:startSync(true) end end },
+            { text=_("Sync status"),callback=function() self:showQueue() end },
+            { text=_("Sync history"),sub_item_table_func=function() return self:historyMenu() end },
+            { text=_("Retry failed items"),callback=function() self:retryFailedItems() end },
             { text=_("Resolve books"),sub_item_table_func=function() return self:bookChoices() end },
-            { text=_("Start reread"),enabled_func=function() return self.state.enabled and self.book_key~=nil end,
+            { text=_("Exclude books"),sub_item_table_func=function() return self:bookExclusions() end },
+            { text=_("Start reread"),enabled_func=function() return self.book_key~=nil end,
                 callback=function()
                     self:ensureEngine():reread(self.book_key,os.time());self:message("Reread boundary saved. The shelf changes after new recorded reading.")
                 end },
@@ -67,7 +82,7 @@ function ReadwiseBooks:addToMainMenu(menu)
                 UIManager:show(InfoMessage:new{ text = self.last_report or _("Connection has not been tested in this KOReader session.") })
             end },
             { text = _("About this build"), callback = function()
-                UIManager:show(InfoMessage:new{ text = _("Readwise Books 0.2.2\n\nOne-way sync of native reading statistics and explicit completion. Enabling includes existing history across all books. Pausing keeps pending work. Reconstructed fractions are estimates.\n\nHistory source: Palma 2, Europe/Berlin (confirmed). Keep the device timezone consistent. No public feed posts.") })
+                UIManager:show(InfoMessage:new{ text = _("Readwise Books 0.2.14\n\nOne-way sync of native reading statistics and explicit completion. Sync now uploads non-excluded books within your chosen history range, even with Automatic uploads off. Finished dates stay saved locally. Reconstructed fractions are estimates.\n\nHistory source: Palma 2, Europe/Berlin (confirmed). Keep the device timezone consistent. No public feed posts.") })
             end },
         },
     }
@@ -90,6 +105,7 @@ function ReadwiseBooks:editToken()
                 end
                 self.settings:saveSetting("token", token)
                 self.settings:flush()
+                if shared.worker then shared.worker:cancel() end
                 if self.state.auth_error then self.state.auth_error=nil;self:persistSync() end
                 if self.state.enabled then self:scheduleSync(.5) end
                 self.last_report = nil
@@ -107,29 +123,31 @@ function ReadwiseBooks:testConnection()
         UIManager:show(InfoMessage:new{ text = _("Enter your Readwise access token first.") })
         return
     end
-    if self.testing then return end
+    if shared.testing then return end
+    if shared.worker and shared.worker.busy then self:message("A sync request is running. Try the connection test again shortly.");return end
     NetworkMgr:runWhenOnline(function()
-        if self.testing then return end
-        self.testing = true
-        local progress = InfoMessage:new{ text = _("Testing Readwise Books connection…\n\nThis reads library metadata only. Network requests can briefly pause the interface.") }
+        if shared.testing then return end
+        if shared.worker and shared.worker.busy then return end
+        shared.testing = true
+        local progress = InfoMessage:new{ text = _("Testing Readwise Books connection…\n\nThis reads library metadata only. The request runs in the background.") }
         UIManager:show(progress)
         UIManager:nextTick(function()
-            local ok, result, err = pcall(function()
+            if shared.owner.suspending then shared.testing=false;UIManager:close(progress);return end
+            self:ensureWorker():run(function()
                 return require("readwisebook_http").probe(token)
+            end,function(result,err)
+                shared.testing = false
+                UIManager:close(progress)
+                local report
+                if not result then
+                    report = _("Connection test failed: ") .. err
+                else
+                    report = _("Connection test successful.\nAuthentication and Readwise Books library access passed.")
+                end
+                self.last_report = report .. "\nKOReader: " .. Version:getShortVersion()
+                    .. _("\nPlugin: 0.2.14")
+                UIManager:show(InfoMessage:new{ text = self.last_report })
             end)
-            self.testing = false
-            UIManager:close(progress)
-            local report
-            if not ok then
-                report = _("Connection test failed unexpectedly. Check this plugin's compatibility with your KOReader version.")
-            elseif not result then
-                report = _("Connection test failed: ") .. err
-            else
-                report = _("Connection test successful.\nAuthentication and Readwise Books library access passed.")
-            end
-            self.last_report = report .. "\nKOReader: " .. Version:getShortVersion()
-                .. _("\nPlugin: 0.2.2")
-            UIManager:show(InfoMessage:new{ text = self.last_report })
         end)
     end)
 end
@@ -147,13 +165,27 @@ function ReadwiseBooks:persistSync()
     assert(check.revision==self.state.revision,"Readwise sync bookkeeping could not be saved")
 end
 
+function ReadwiseBooks:ensureWorker()
+    shared.worker=shared.worker or require("readwisebook_worker").new()
+    return shared.worker
+end
+
+function ReadwiseBooks:backgroundRequest(method,path,body)
+    local thread=assert(coroutine.running(),"Readwise requests must run in a sync coroutine")
+    local token=shared.settings:readSetting("token")
+    self:ensureWorker():run(function()
+        return require("readwisebook_http").request(token,method,path,body)
+    end,function(...) resumeRequest(thread,...) end)
+    return coroutine.yield()
+end
+
 function ReadwiseBooks:ensureEngine()
     if not shared.engine then
         local Source=require("readwisebook_source")
         shared.engine=require("readwisebook_sync").new(self.state,
             Source.new(DataStorage:getSettingsDir() .. "/statistics.sqlite3"),
             function(method,path,body)
-                return require("readwisebook_http").request(shared.settings:readSetting("token"),method,path,body)
+                return shared.owner:backgroundRequest(method,path,body)
             end,
             function() shared.owner:persistSync() end)
     end
@@ -179,36 +211,131 @@ function ReadwiseBooks:toggleSync()
     local token=self.settings:readSetting("token")
     if not self.state.enabled and (not token or token=="") then self:message("Enter a Readwise token first.");return end
     self:ensureEngine()
+    if not self.state.enabled and not self:ensureHistoryChoice(function(owner) owner:toggleSync() end) then return end
     self.state.enabled=not self.state.enabled
     if self.state.enabled then shared.engine:rescan() end
     self:persistSync()
     if self.state.enabled then self:scheduleSync(.5)
-    else
-        UIManager:unschedule(shared.tick);UIManager:unschedule(shared.page_task)
-        shared.running,shared.scheduled=false,false
-    end
+    else self:stopSync() end
+end
+
+function ReadwiseBooks:stopSync()
+    shared.stop_generation=(shared.stop_generation or 0)+1
+    shared.stopping=true
+    if shared.worker then shared.worker:cancel() end
+    UIManager:unschedule(shared.tick);UIManager:unschedule(shared.page_task)
+    shared.running,shared.scheduled,shared.manual,shared.stopping,shared.waiting_online=false,false,false,false,false
 end
 
 function ReadwiseBooks:scheduleSync(delay)
-    if not self.state.enabled then return end
+    if not (self.state.enabled or shared.manual) or self.suspending or shared.stopping then return end
     UIManager:unschedule(shared.tick)
     shared.scheduled=true
     UIManager:scheduleIn(delay or .5,shared.tick)
 end
 
-function ReadwiseBooks:startSync(interactive)
-    if not self.state.enabled then if interactive then self:message("Enable Readwise sync first. Pending work is preserved while paused.") end;return end
+function ReadwiseBooks:selectHistory(mode,after)
+    if self.state.history_range==mode then if after then after(self) end;return end
+    self:stopSync()
+    local engine=self:ensureEngine()
+    local ok=pcall(engine.setHistoryRange,engine,mode)
+    if not ok then self:message("Could not save sync history choice. Check settings storage.");return end
+    if after then after(self);return end
+    self:message("Sync history: "..engine:historyLabel()..". Already uploaded reading is unchanged. "
+        ..(self.state.enabled and "Automatic uploads will resume." or "Choose Sync now to continue."))
+    if self.state.enabled then self:scheduleSync(.5) end
+end
+
+function ReadwiseBooks:showHistoryChoices(after)
+    self:stopSync()
+    local generation=shared.stop_generation
+    local dialog,buttons
+    buttons={}
+    for _,option in ipairs(HISTORY_OPTIONS) do
+        local mode=option.mode
+        buttons[#buttons+1]={{text=option.text,callback=function()
+            local resume=shared.stop_generation==generation
+            UIManager:close(dialog)
+            shared.owner:selectHistory(mode,resume and after or nil)
+        end}}
+    end
+    buttons[#buttons+1]={{text="Cancel",callback=function() UIManager:close(dialog) end}}
+    dialog=require("ui/widget/buttondialog"):new{
+        title="Choose sync history. Reading spans starting before the chosen date are skipped. The start date stays fixed.",buttons=buttons}
+    UIManager:show(dialog)
+end
+
+function ReadwiseBooks:ensureHistoryChoice(after)
+    if self.state.history_range then return true end
+    if self.state.enabled or next(self.state.acks or {}) or next(self.state.maps or {})
+        or next(self.state.creates or {}) or #(self.state.manifests or {})>0 then
+        local engine=self:ensureEngine()
+        local ok=pcall(engine.setHistoryRange,engine,"all")
+        if not ok then self:message("Could not save sync history choice. Check settings storage.") end
+        return ok
+    end
+    self:showHistoryChoices(after)
+    return false
+end
+
+function ReadwiseBooks:historyMenu()
+    local items={{text="Sync history: "..self:ensureEngine():historyLabel(),enabled=false}}
+    for _,option in ipairs(HISTORY_OPTIONS) do
+        local mode=option.mode
+        items[#items+1]={text=option.text,checked_func=function() return self.state.history_range==mode end,
+            callback=function() self:selectHistory(mode) end}
+    end
+    return items
+end
+
+function ReadwiseBooks:retryFailedItems()
+    if self.state.auth_error then self:message("Replace your Readwise token before retrying authentication.");return end
+    self:stopSync()
+    local parts={}
+    local engine=self:ensureEngine()
+    for _,manifest in ipairs(self.state.manifests or {}) do
+        for _,part in ipairs(manifest.parts) do if part.uncertain and not part.id and engine:included(part.book,part.start) then parts[#parts+1]=part end end
+    end
+    if #parts==0 then self:startSync(true);return end
+    UIManager:show(require("ui/widget/confirmbox"):new{
+        text="Recheck "..#parts.." uncertain reading session(s)? Resend each at most once, only if Readwise has no matching or overlapping session. A delayed earlier upload could still cause a duplicate.",
+        ok_text="Check and retry",
+        ok_callback=function()
+            local owner=shared.owner
+            owner:stopSync()
+            owner:startSync(true,parts)
+        end,
+    })
+end
+
+function ReadwiseBooks:startSync(interactive,retry_parts)
+    if self.suspending or shared.stopping then return end
+    if not self.state.enabled and not interactive and not shared.manual then return end
+    local token=self.settings:readSetting("token")
+    if not token or token=="" then if interactive then self:message("Enter a Readwise token first.") end;return end
     if not self:statisticsEnabled() then self.sync_error="Enable KOReader's Reading statistics plugin and recording before syncing.";if interactive then self:message(self.sync_error) end;return end
+    if not self:ensureHistoryChoice(function(owner) owner:startSync(interactive,retry_parts) end) then return end
     if not NetworkMgr:isOnline() then
-        if interactive then NetworkMgr:runWhenOnline(function() if shared.owner then shared.owner:startSync(true) end end) end
+        if interactive and not shared.waiting_online then
+            local generation=shared.stop_generation
+            shared.waiting_online=true
+            NetworkMgr:runWhenOnline(function()
+                if shared.stop_generation==generation and shared.owner then
+                    shared.waiting_online=false
+                    shared.owner:startSync(true,retry_parts)
+                end
+            end)
+        end
         return
     end
+    if interactive then shared.manual=true end
+    if shared.step_active then return end
     if not interactive and shared.last_attempt and os.time()-shared.last_attempt<25 and not shared.running then
         self:scheduleSync(25-(os.time()-shared.last_attempt));return
     end
     if not shared.running then
         self:flushStatistics()
-        self:ensureEngine():begin()
+        self:ensureEngine():begin(retry_parts)
         self.sync_error=nil
         shared.running=true;shared.last_attempt=os.time()
     end
@@ -216,29 +343,47 @@ function ReadwiseBooks:startSync(interactive)
 end
 
 function ReadwiseBooks:drainStep()
-    if self.suspending or not self.state.enabled or not NetworkMgr:isOnline() then shared.running=false;return end
+    if self.suspending or not NetworkMgr:isOnline() then self:stopSync();return end
+    if not (self.state.enabled or shared.manual) then shared.running=false;return end
+    if shared.step_active then return end
+    if shared.testing or (shared.worker and shared.worker.busy) then self:scheduleSync(.1);return end
     if not shared.running then self:startSync(false);return end
-    if not self:statisticsEnabled() then shared.running=false;self.sync_error="Reading statistics are disabled; sync paused.";return end
+    if not self:statisticsEnabled() then self:stopSync();self.sync_error="Reading statistics are disabled; sync stopped.";return end
     if shared.next_request and os.time()<shared.next_request then self:scheduleSync(shared.next_request-os.time());return end
     local engine=self:ensureEngine()
-    local ok,more=pcall(engine.step,engine)
-    if not ok then
-        shared.running=false
-        self.sync_error="Sync stopped to preserve pending work. Check settings storage and plugin compatibility."
-        self:message(self.sync_error)
-        return
-    end
-    self.sync_error=engine.last_error
-    if engine.did_request then shared.next_request=os.time()+engine.delay end
-    if more then self:scheduleSync(engine.delay)
-    else
-        shared.running=false
-        if not engine.last_error then
-            self.changed_pages,self.page_scheduled=0,false
-            UIManager:unschedule(shared.page_task)
+    shared.step_active=true
+    resumeRequest(coroutine.create(function()
+        local ok,more=pcall(engine.step,engine,shared.manual)
+        shared.step_active=false
+        local owner=shared.owner
+        if not ok then
+            owner:stopSync()
+            owner.sync_error="Sync stopped to preserve pending work. Check settings storage and plugin compatibility."
+            owner:message(owner.sync_error)
+            return
         end
-        if engine.last_error and not self.state.auth_error then self:scheduleSync(30) end
-    end
+        owner.sync_error=engine.last_error
+        if engine.did_request then shared.next_request=os.time()+engine.delay end
+        if shared.stopping then shared.running=false;return end
+        if owner.suspending or not NetworkMgr:isOnline() then owner:stopSync();return end
+        if more then owner:scheduleSync(engine.delay)
+        else
+            shared.running=false
+            local notify=shared.manual
+            shared.manual,shared.scheduled=false,false
+            UIManager:unschedule(shared.tick)
+            if not engine.last_error then
+                owner.changed_pages,owner.page_scheduled=0,false
+                UIManager:unschedule(shared.page_task)
+            end
+            if notify then
+                owner:stopSync()
+                local status=owner:currentSyncStatus()
+                local held=#status.held>0 and ("\n\n"..#status.held..(#status.held==1 and " book on hold." or " books on hold.").." Open Sync status for details.") or ""
+                owner:message(status.heading.."\n\n"..status.message..held)
+            elseif engine.last_error and not owner.state.auth_error then owner:scheduleSync(30) end
+        end
+    end))
 end
 
 function ReadwiseBooks:currentBook()
@@ -260,7 +405,6 @@ function ReadwiseBooks:attachBook()
 end
 
 function ReadwiseBooks:captureStatus(file,status)
-    if not self.state.enabled then return end
     local key,meta
     if self.ui.document and file==self.ui.document.file then
         key,meta=self:currentBook()
@@ -287,7 +431,7 @@ function ReadwiseBooks:onReaderReady()
 end
 function ReadwiseBooks:onPageUpdate(page)
     if not page or page==self.last_page then return end
-    if self.last_page and self.state.enabled and self.book_key then
+    if self.last_page and self.book_key and self:statisticsEnabled() then
         local stats=self.ui.statistics
         local entries=stats and stats.page_stat[self.last_page]
         local since=entries and entries[#entries] and entries[#entries][1] or os.time()
@@ -296,7 +440,7 @@ function ReadwiseBooks:onPageUpdate(page)
         if not ok then self.sync_error="Reading marker could not be saved. Check settings storage.";return end
         self.changed_pages=(self.changed_pages or 0)+1
         local threshold=self.settings:readSetting("pages_before_update",0)
-        if threshold>0 and (self.page_scheduled or self.changed_pages>=threshold) then
+        if self.state.enabled and threshold>0 and (self.page_scheduled or self.changed_pages>=threshold) then
             self.page_scheduled=true
             UIManager:unschedule(shared.page_task);UIManager:scheduleIn(10,shared.page_task)
         end
@@ -305,15 +449,17 @@ function ReadwiseBooks:onPageUpdate(page)
 end
 function ReadwiseBooks:onNetworkConnected() self:scheduleSync(.5) end
 function ReadwiseBooks:onNetworkDisconnecting()
-    if self.state.enabled then self:flushStatistics();self:startSync(false);self:drainStep() end
+    self:flushStatistics()
+    self:stopSync()
 end
 function ReadwiseBooks:onResume()
     self.suspending=false
     self:scheduleSync(1)
 end
 function ReadwiseBooks:onSuspend()
-    if self.suspending or not self.state.enabled then return end
+    if self.suspending then return end
     self.suspending=true
+    self:stopSync()
     local saved=pcall(self.persistSync,self)
     UIManager:unschedule(shared.tick)
     shared.running,shared.scheduled=false,false
@@ -325,14 +471,14 @@ function ReadwiseBooks:onCloseDocument()
     local stats=self.ui.statistics
     local entries=stats and stats.page_stat and stats.page_stat[stats.curr_page]
     local tuple=entries and entries[#entries]
-    local recording=self.state.enabled and self:statisticsEnabled()
+    local recording=self:statisticsEnabled()
     local book=self.book_key
     self.closed=true
     UIManager:unschedule(shared.page_task)
     -- Native close finalizes its active page; deferred work runs after that handler.
     UIManager:nextTick(function()
         -- Keep the tuple reference: native persistence replaces its volatile page table.
-        if recording and self.state.enabled and book and tuple and tuple[2]>0 then
+        if recording and book and tuple and tuple[2]>0 then
             local engine=self:ensureEngine()
             local ok=pcall(engine.reading,engine,book,tuple[1])
             if not ok then self.sync_error="Reading marker could not be saved. Check settings storage.";return end
@@ -341,23 +487,23 @@ function ReadwiseBooks:onCloseDocument()
         for _,event in ipairs(self.state.completions or {}) do
             if event.book==self.book_key then event.wait_for_close=nil end
         end
-        if self.state.enabled then
-            local ok=pcall(self.persistSync,self)
-            if ok and shared.owner then shared.owner:scheduleSync(.5) end
-        end
+        local ok=pcall(self.persistSync,self)
+        if ok and shared.owner then shared.owner:scheduleSync(.5) end
     end)
 end
 function ReadwiseBooks:onSaveSettings()
-    if self.state.enabled then
-        local ok=pcall(self.persistSync,self)
-        if not ok then self.sync_error="Sync bookkeeping could not be saved. Check settings storage." end
-    end
+    local ok=pcall(self.persistSync,self)
+    if not ok then self.sync_error="Sync bookkeeping could not be saved. Check settings storage." end
+end
+
+function ReadwiseBooks:currentSyncStatus()
+    local engine=self:ensureEngine()
+    return engine:status{running=shared.running or shared.step_active,scheduled=shared.scheduled or shared.waiting_online,online=NetworkMgr:isOnline(),
+        statistics_enabled=self:statisticsEnabled(),error=self.sync_error}
 end
 
 function ReadwiseBooks:showQueue()
-    local engine=self:ensureEngine()
-    local status=engine:status{running=shared.running,scheduled=shared.scheduled,online=NetworkMgr:isOnline(),
-        statistics_enabled=self:statisticsEnabled(),error=self.sync_error}
+    local status=self:currentSyncStatus()
     local lines={status.heading,"",status.message}
     if #status.held>0 then
         lines[#lines+1]="\nOn hold: "..#status.held..(#status.held==1 and " book" or " books")
@@ -371,6 +517,37 @@ function ReadwiseBooks:showQueue()
     local screen=require("device").screen
     UIManager:show(InfoMessage:new{text=table.concat(lines,"\n"),show_icon=false,
         width=math.floor(screen:getWidth()*.9),height=#status.held>0 and math.floor(screen:getHeight()*.75) or nil})
+end
+
+function ReadwiseBooks:bookExclusions()
+    local engine=self:ensureEngine()
+    local rows,err=engine.source:listBooks()
+    if not rows then return {{text=err,enabled=false}} end
+    local books,items,seen={},{},{}
+    for _,row in ipairs(rows) do
+        if not seen[row.book] then
+            books[#books+1]={key=row.book,title=row.title or "Untitled book"}
+            seen[row.book]=true
+        end
+    end
+    table.sort(books,function(a,b) if a.title==b.title then return a.key<b.key end;return a.title<b.title end)
+    for _,book in ipairs(books) do
+        local key=book.key
+        items[#items+1]={text=book.title,checked_func=function() return self.state.excluded[key]==true end,
+            callback=function()
+                self:stopSync()
+                local exclude=not self.state.excluded[key]
+                local ok=pcall(engine.setExcluded,engine,key,exclude)
+                if not ok then self:message("Could not save book exclusion. Check settings storage.");return end
+                local message=exclude and "Book excluded. Queued reading is kept; existing Readwise records are unchanged."
+                    or "Book included. Its pending reading is eligible again."
+                if self.state.enabled then self:scheduleSync(.5)
+                else message=message.." Choose Sync now to continue." end
+                self:message(message)
+            end}
+    end
+    if #items==0 then items[1]={text="No books in Reading statistics. Read a book with statistics enabled, then reopen this list.",enabled=false} end
+    return items
 end
 
 function ReadwiseBooks:bookChoices()

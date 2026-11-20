@@ -14,11 +14,17 @@ All remote operations needed by the plan are documented.
 | Reconcile uncertain session results | `GET /sessions`: book/time filters; returned timestamps, fractions, device, IDs |
 | Drain backlog and handle partial errors | Cursor pagination; create batches of 1–10; per-item results; rate limits and `Retry-After` |
 
+Version 0.2.8 uses session batches of up to ten. The documented response order
+matches input order; a mismatched result count is treated as uncertain rather
+than risking incorrect acknowledgments. Book exclusions are enforced locally.
+
 Limitations retained: no session deduplication, writable book-progress field, or
 session timing updates. Creation may update an existing book; match/read first.
 Unmatched book creation is not guaranteed duplicate-safe. No title-search filter.
-Progress effects, decreasing fractions, and historical shelf preservation still
-require live tests. The API is experimental. Native statistics, durable manifests,
+Progress effects and historical shelf preservation still require live tests.
+Backward page movements are split into separate sessions with non-decreasing
+fractions, avoiding any dependency on acceptance of decreasing within-session
+positions. The API is experimental. Native statistics, durable manifests,
 reread markers, and lifecycle scheduling remain client responsibilities.
 
 Version 0.2.0 implements native-history sync using these endpoints. The REST
