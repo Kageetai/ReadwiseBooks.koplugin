@@ -1,0 +1,593 @@
+return function(test, equal)
+    local shown, scheduled, values, network_calls = {}, {}, { token = "old-token", enabled = false, acknowledgments = { row = 42 } }, 0
+    local saved, probe_token, probe_error,durable = {}, nil, false
+    local online, api_calls,deferred_online = true, 0
+    local save_error,primary_missing=false,false
+    local job,in_worker,request_handler
+    local native_books,native_books_error={},nil
+    local function listNativeBooks()
+        if native_books_error then return nil,native_books_error end
+        return native_books
+    end
+    local function finishRequest()
+        local pending=assert(job,"expected an in-flight request")
+        job=nil;in_worker=true
+        local ok,result,err,status,retry=pcall(pending.task)
+        in_worker=false
+        if not ok then result,err=nil,"Background request failed" end
+        pending.worker.busy=false
+        pending.callback(result,err,status,retry)
+    end
+    local function widget()
+        return { new = function(_, value)
+            value.onShowKeyboard = function() end
+            return value
+        end }
+    end
+    local settings = {
+        readSetting = function(_, key) return values[key] end,
+        saveSetting = function(_, key, value) values[key] = value end,
+        flush = function()
+            if save_error then error("Fixture write failed") end
+            if values.sync then durable=require("json").decode(require("json").encode(values.sync)) end
+        end,
+    }
+    local stubs = {
+        datastorage = { getSettingsDir = function() return "settings" end },
+        luasettings = { open = function(_, filename) equal(filename, "settings/readwisebook.lua"); return settings end },
+        readwisebook_settings = {
+            open=function(_,filename) equal(filename,"settings/readwisebook.lua");return settings end,
+            readPrimary=function(_,filename)
+                equal(filename,"settings/readwisebook.lua")
+                assert(not primary_missing,"Primary settings missing")
+                return {sync=durable}
+            end,
+        },
+        ["ui/widget/infomessage"] = widget(),
+        ["ui/widget/inputdialog"] = widget(),
+        ["ui/widget/confirmbox"] = widget(),
+        ["ui/widget/buttondialog"] = widget(),
+        ["ui/widget/container/widgetcontainer"] = { extend = function(_, value) return value end },
+        ["ui/uimanager"] = {
+            show = function(_, value) shown[#shown + 1] = value end,
+            close = function() end,
+            nextTick = function(_, fn) scheduled[#scheduled + 1] = fn end,
+            scheduleIn = function(_, delay,fn) scheduled[#scheduled+1]=fn end,
+            unschedule = function() end,
+        },
+        ["ui/network/manager"] = {
+            runWhenOnline = function(_, fn)
+                network_calls=network_calls+1
+                if deferred_online then deferred_online[#deferred_online+1]=fn else fn() end
+            end,
+            isOnline = function() return online end,
+        },
+        ["ui/widget/booklist"] = { setBookInfoCacheProperty = function() end },
+        device = {screen={getWidth=function() return 720 end,getHeight=function() return 1280 end}},
+        readwisebook_source = { new = function()
+            return { scan=function() return {},nil,nil,true end,load=function() return {} end,
+                listBooks=listNativeBooks }
+        end },
+        version = { getShortVersion = function() return "v2026.07.1" end },
+        gettext = function(value) return value end,
+        readwisebook_worker={new=function()
+            return {
+                run=function(worker,task,callback)
+                    assert(not job,"requests must not overlap")
+                    worker.busy=true;job={worker=worker,task=task,callback=callback}
+                end,
+                cancel=function(worker)
+                    if not job then return end
+                    local pending=job;job=nil;worker.busy=false
+                    pending.callback(nil,"Request interrupted")
+                end,
+            }
+        end},
+        readwisebook_http = { request=function(_,method,path,body)
+            assert(in_worker,"HTTP must not run on the UI thread")
+            api_calls=api_calls+1
+            if request_handler then return request_handler(method,path,body) end
+            return {results={},next=require("json").util.null}
+        end,probe = function(token)
+            assert(in_worker,"connection test must not run on the UI thread")
+            probe_token = token
+            if probe_error then error("old-token") end
+            return true
+        end },
+    }
+    for name, value in pairs(stubs) do saved[name] = package.loaded[name]; package.loaded[name] = value end
+    local plugin = dofile("main.lua")
+    plugin.ui = { menu = { registerToMainMenu = function(_, registered) equal(registered, plugin) end } }
+    test("startup registers menu without network traffic", function()
+        plugin:init()
+        equal(network_calls, 0)
+        local menu = {}
+        plugin:addToMainMenu(menu)
+        assert(menu.readwisebook)
+    end)
+    test("book choices identify owned ebooks, catalog copies, shelves and IDs",function()
+        local ensure,startSync=plugin.ensureEngine,plugin.startSync
+        local selected,restarted
+        plugin.ensureEngine=function() return {choices={a={title="Title",candidates={
+            {id=8870437,title="Title",author="Author",creation_origin="uploaded_ebook",status="finished"},
+            {id=9,title="Title",author="Author",creation_origin="bookstore_ebook",status="currently_reading"},
+            {id=8,title="Title",author="Author",creation_origin="api",status="want_to_read"},
+            {id=7,title="Title",author="Author",status="deleted"},
+        }}},choose=function(_,key,id) equal(key,"a");selected=id end} end
+        plugin.startSync=function(_,manual) restarted=manual end
+        local choices=plugin:bookChoices()[1].sub_item_table
+        assert(choices[1].text:find("Owned ebook",1,true) and choices[1].text:find("finished",1,true) and choices[1].text:find("8870437",1,true))
+        assert(choices[2].text:find("Owned ebook",1,true) and choices[2].text:find("currently_reading",1,true))
+        assert(choices[3].text:find("API/catalog copy",1,true) and choices[3].text:find("want_to_read",1,true))
+        equal(choices[4].enabled,false)
+        choices[1].callback();equal(selected,8870437);equal(restarted,true)
+        plugin.ensureEngine,plugin.startSync=ensure,startSync
+    end)
+    test("token replacement preserves unrelated sync state", function()
+        plugin:editToken()
+        local dialog = shown[#shown]
+        equal(dialog.text_type, "password")
+        dialog.getInputText = function() return "  replacement-token  " end
+        dialog.buttons[1][2].callback()
+        equal(values.token, "replacement-token")
+        equal(values.acknowledgments.row, 42)
+        equal(values.enabled, false)
+    end)
+    test("failed token save preserves the previous token and leaves the dialog usable",function()
+        local before=values.token
+        plugin:editToken();local dialog=shown[#shown]
+        dialog.getInputText=function() return "unsaved-token" end
+        save_error=true;dialog.buttons[1][2].callback();save_error=false
+        equal(values.token,before)
+        assert(shown[#shown].text:find("Could not save",1,true))
+    end)
+    test("failed page-threshold save preserves the previous preference",function()
+        local before=values.pages_before_update
+        plugin:editPageThreshold();local dialog=shown[#shown]
+        dialog.getInputText=function() return "9" end
+        save_error=true;dialog.buttons[1][2].callback();save_error=false
+        equal(values.pages_before_update,before)
+        assert(shown[#shown].text:find("Could not save",1,true))
+    end)
+    test("primary settings verification cannot silently accept backup state",function()
+        primary_missing=true
+        assert(not pcall(plugin.persistSync,plugin))
+        plugin:onSaveSettings()
+        assert(plugin.sync_error:find("could not be saved",1,true))
+        primary_missing=false;plugin.sync_error=nil
+        plugin:persistSync()
+    end)
+    test("connection probe is deferred until after progress is painted", function()
+        plugin:testConnection()
+        equal(probe_token, nil)
+        scheduled[#scheduled]()
+        equal(probe_token,nil)
+        finishRequest()
+        equal(probe_token, "replacement-token")
+        assert(shown[#shown].text:find("successful"))
+        assert(not shown[#shown].text:find("MCP"))
+        assert(shown[#shown].text:find("0.2.18", 1, true))
+        assert(shown[#shown].text:find("v2026.07.1", 1, true))
+    end)
+    test("unexpected probe exceptions do not expose credentials", function()
+        probe_error = true
+        plugin:testConnection()
+        scheduled[#scheduled]()
+        finishRequest()
+        assert(not shown[#shown].text:find("old-token"))
+        assert(shown[#shown].text:find("failed"))
+    end)
+    test("empty token prevents connectivity requests", function()
+        values.token = ""
+        local before = network_calls
+        plugin:testConnection()
+        equal(network_calls, before)
+    end)
+    local old_reader=G_reader_settings
+    G_reader_settings={readSetting=function(_,_,default) return default end}
+    local old_time,now=os.time,os.time()
+    os.time=function(date) if date then return old_time(date) end;return now end
+    local function step() now=now+31;plugin:drainStep() end
+    test("first automatic enable waits for a history choice instead of silently uploading everything",function()
+        values.token="replacement-token"
+        plugin:toggleSync()
+        equal(plugin.state.enabled,false);equal(job,nil)
+        local dialog=shown[#shown]
+        assert(dialog.title:find("history",1,true))
+        dialog.buttons[5][1].callback()
+        equal(plugin.state.history_range,nil)
+    end)
+    test("first sync asks for history before any request and cancel keeps it unchosen",function()
+        values.token="replacement-token"
+        local before=api_calls
+        plugin:startSync(true)
+        local dialog=shown[#shown]
+        assert(dialog.title:find("history",1,true))
+        equal(job,nil);equal(api_calls,before)
+        dialog.buttons[5][1].callback()
+        equal(plugin.state.history_range,nil);equal(plugin.state.enabled,false)
+    end)
+    test("manual sync works with automatic uploads off and stops when finished", function()
+        values.token="replacement-token"
+        assert(not plugin.state.enabled)
+        plugin:startSync(true)
+        shown[#shown].buttons[4][1].callback() -- Explicitly choose entire history.
+        for _=1,10 do step();if job then finishRequest() end;if plugin:ensureEngine().check_complete then break end end
+        equal(plugin.state.enabled,false)
+        equal(job,nil)
+        assert(shown[#shown].text:find("nothing is uploading",1,true))
+        local before,queued=api_calls,#scheduled
+        plugin:onNetworkConnected();plugin:onResume();step()
+        equal(api_calls,before);equal(#scheduled,queued)
+    end)
+    test("enable schedules background draining; pause retains completion work", function()
+        local before=api_calls
+        plugin:toggleSync()
+        assert(plugin.state.enabled)
+        plugin:ensureEngine():complete("a",1000)
+        plugin:toggleSync()
+        equal(plugin.state.enabled,false)
+        equal(#plugin.state.completions,1)
+        scheduled[#scheduled]()
+        equal(api_calls,before)
+    end)
+    test("network reconnect schedules work only while enabled", function()
+        local before=#scheduled
+        plugin:onNetworkConnected()
+        equal(#scheduled,before)
+        plugin.state.enabled=true
+        plugin:onNetworkConnected()
+        assert(#scheduled>before)
+    end)
+    test("native completion capture is immediate, explicit, and duplicate-safe",function()
+        plugin.ui.document={file="fixture.epub"}
+        plugin.ui.statistics={doc_md5="digest",data={title="Title",authors="Author"},settings={is_enabled=true},page_stat={}}
+        plugin.ui.doc_settings={readSetting=function() return {status="reading"} end}
+        plugin:attachBook()
+        local before=#plugin.state.completions
+        stubs["ui/widget/booklist"].setBookInfoCacheProperty("fixture.epub","status","complete")
+        equal(#plugin.state.completions,before+1)
+        stubs["ui/widget/booklist"].setBookInfoCacheProperty("fixture.epub","status","complete")
+        equal(#plugin.state.completions,before+1)
+    end)
+    test("page triggers count changed pages and debounce repeated changes",function()
+        values.pages_before_update=2
+        plugin.last_page=nil
+        local before=#scheduled
+        plugin:onPageUpdate(1);plugin:onPageUpdate(1)
+        equal(#scheduled,before)
+        plugin:onPageUpdate(2)
+        equal(#scheduled,before)
+        plugin:onPageUpdate(3)
+        equal(#scheduled,before+1)
+        plugin:onPageUpdate(4)
+        equal(#scheduled,before+2)
+    end)
+    test("single-page close records only reading finalized by native statistics",function()
+        local tuple={1000,0}
+        plugin.closed=nil
+        plugin.ui.statistics={doc_md5="single-page",data={title="Single page",authors="Author"},
+            curr_page=1,settings={is_enabled=true},page_stat={[1]={tuple}},
+            onPageUpdate=function() error("plugin must not manufacture a native page turn") end}
+        plugin:attachBook()
+        local key=plugin.book_key
+        assert(not plugin.state.readthroughs[key])
+        plugin:onCloseDocument()
+        local after_native_close=scheduled[#scheduled]
+        assert(not plugin.state.readthroughs[key])
+        tuple[2]=20 -- Native close finalizes this tuple, then clears its volatile table.
+        plugin.ui.statistics.page_stat={}
+        after_native_close()
+        equal(plugin.state.readthroughs[key][1].start,1000)
+    end)
+    test("short visits do not invent reading; manual mode keeps finalized reading",function()
+        for _,enabled in ipairs{true,false} do
+            plugin.state.enabled=enabled
+            plugin.closed=nil
+            plugin.ui.statistics={doc_md5=enabled and "short-page" or "paused-page",data={title="Title",authors="Author"},
+                curr_page=1,settings={is_enabled=true},page_stat={[1]={{1000,enabled and 0 or 20}}}}
+            plugin:attachBook()
+            local key=plugin.book_key
+            plugin:onCloseDocument()
+            scheduled[#scheduled]()
+            if enabled then assert(not plugin.state.readthroughs[key])
+            else equal(plugin.state.readthroughs[key][1].start,1000) end
+        end
+        plugin.state.enabled=true
+    end)
+    test("queue popup replaces technical counters with a clear status and held-book list",function()
+        local engine=plugin:ensureEngine()
+        engine:begin()
+        engine.state.enabled=true
+        engine.state.completions,engine.state.manifests,engine.state.creates={},{},{}
+        for n=1,15 do
+            local key="held"..n
+            engine.state.meta[key]={title=string.format("Held book %02d",n)}
+            engine.state.errors[key]="Backwards navigation needs API validation; source retained."
+        end
+        local before=api_calls
+        plugin:showQueue()
+        local dialog=shown[#shown]
+        assert(dialog.text:find("On hold: 15 books",1,true))
+        assert(dialog.text:find("Held book 15",1,true))
+        assert(not dialog.text:find("Acknowledged native rows",1,true))
+        assert(not dialog.text:find("API validation",1,true))
+        assert(dialog.height and dialog.height<=1280)
+        equal(api_calls,before)
+    end)
+    test("a single long held-book entry scrolls instead of shrinking its text",function()
+        local engine=plugin:ensureEngine()
+        engine.state.errors={a="Backwards navigation needs API validation; source retained."}
+        engine.state.meta.a={title=string.rep("Long book title ",30)}
+        plugin:showQueue()
+        assert(shown[#shown].height,"held items must remain readable even for one long entry")
+    end)
+    test("reenabling sync cannot reuse a caught-up check from before the pause",function()
+        local engine=plugin:ensureEngine()
+        engine:begin()
+        plugin:startSync(true)
+        for _=1,10 do
+            step()
+            if job then finishRequest() end
+            if engine.check_complete then break end
+        end
+        equal(engine:status({}).heading,"Caught up")
+        plugin:toggleSync()
+        equal(plugin.state.enabled,false)
+        plugin:toggleSync()
+        plugin:showQueue()
+        assert(not shown[#shown].text:find("^Caught up"),"reading accumulated during pause needs a fresh check")
+    end)
+    test("sync yields during HTTP and repeated triggers cannot overlap its request",function()
+        plugin.state.enabled=true
+        plugin:startSync(true);step()
+        assert(job)
+        local before=api_calls
+        plugin:startSync(true);step();plugin:onNetworkConnected()
+        equal(api_calls,before)
+        plugin:showQueue()
+        assert(shown[#shown].text:find("^Working"))
+        finishRequest()
+        equal(api_calls,before+1)
+        for _=1,10 do
+            if plugin:ensureEngine().check_complete then break end
+            step();if job then finishRequest() end
+        end
+    end)
+    test("pausing and suspending cancel background requests without late work",function()
+        plugin:startSync(true);step()
+        assert(job)
+        plugin:toggleSync()
+        equal(job,nil);equal(plugin.state.enabled,false)
+        local before=api_calls
+        plugin:drainStep();equal(api_calls,before)
+        plugin:toggleSync();plugin:startSync(true);step()
+        assert(job)
+        plugin:onSuspend()
+        equal(job,nil)
+        plugin:drainStep();equal(api_calls,before)
+        plugin:onResume()
+    end)
+    local function pendingUpload(key)
+        local engine=plugin:ensureEngine()
+        local row={rowid=1,key=key,book=key,title="Worker test",authors="Author",md5=key,
+            start_time=now-100,duration=20,page=1,total_pages=100}
+        engine.state.maps[key]=8
+        engine.source={scan=function() return {row},nil,nil,true end,load=function() return {[1]=row} end,listBooks=listNativeBooks}
+        request_handler=function(method,path)
+            if method=="GET" and path:find("/books",1,true) then
+                return {results={{id=8,title="Worker test",author="Author",status="finished"}},next=require("json").util.null}
+            elseif method=="GET" then return {results={},next=require("json").util.null} end
+            return {results={{status="created",session_id=99}}}
+        end
+        plugin:startSync(true)
+        for _=1,100 do
+            step()
+            if job then
+                for _,manifest in ipairs(engine.state.manifests) do
+                    for _,part in ipairs(manifest.parts) do if part.uncertain then return engine,part end end
+                end
+                finishRequest()
+            end
+        end
+        error("upload did not reach its background request")
+    end
+    test("background upload preserves reading saved while its response is pending",function()
+        local engine,part=pendingUpload("async-row")
+        assert(durable.manifests[1].parts[1].uncertain)
+        engine:reading("concurrent-book",now)
+        finishRequest()
+        equal(part.id,99)
+        assert(engine.state.acks["async-row"])
+        equal(engine.state.readthroughs["concurrent-book"][1].start,now)
+        for _=1,20 do if engine.check_complete then break end;step();if job then finishRequest() end end
+    end)
+    test("cancelled background POST keeps its uncertainty and never blindly resends",function()
+        local engine,part=pendingUpload("cancelled-row")
+        plugin:toggleSync()
+        assert(part.uncertain and not part.id and not engine.state.acks["cancelled-row"])
+        assert(durable.manifests[1].parts[1].uncertain)
+        equal(job,nil)
+        plugin:toggleSync();plugin:startSync(true)
+        local posts=0
+        local handler=request_handler
+        request_handler=function(method,...)
+            if method=="POST" then posts=posts+1 end
+            return handler(method,...)
+        end
+        for _=1,30 do step();if job then finishRequest() end;if engine.check_complete then break end end
+        equal(posts,0)
+        assert(part.uncertain and engine.state.errors["cancelled-row"])
+    end)
+    test("disconnect cancels requests and suspend also cancels a paused connection test",function()
+        plugin:startSync(true);step();assert(job)
+        plugin:onNetworkDisconnecting()
+        equal(job,nil)
+        plugin:toggleSync()
+        probe_error=false
+        plugin:testConnection()
+        scheduled[#scheduled]();assert(job)
+        plugin:onSuspend()
+        equal(job,nil)
+        plugin:onResume()
+    end)
+    test("manual sync reports held items and leaves no automatic follow-up",function()
+        assert(not plugin.state.enabled)
+        plugin:startSync(true)
+        for _=1,30 do step();if job then finishRequest() end;if plugin:ensureEngine().check_complete then break end end
+        local report=shown[#shown].text
+        assert(report:find("No uploads are running",1,true) and report:find("on hold",1,true))
+        local before=api_calls
+        plugin:onNetworkConnected();plugin:onResume();step()
+        equal(api_calls,before);equal(job,nil)
+    end)
+    test("a failed manual check stops instead of scheduling a background retry",function()
+        request_handler=function() return nil,"offline" end
+        plugin:startSync(true);step();assert(job);finishRequest()
+        assert(shown[#shown].text:find("No uploads are running",1,true))
+        local before,queued=api_calls,#scheduled
+        plugin:onNetworkConnected();plugin:onResume();step()
+        equal(api_calls,before);equal(#scheduled,queued);equal(job,nil)
+    end)
+    test("stopping a manual run keeps automatic uploads off",function()
+        plugin:startSync(true);step();assert(job)
+        plugin:stopSync()
+        equal(job,nil);equal(plugin.state.enabled,false)
+        local before=api_calls
+        plugin:onResume();step();equal(api_calls,before)
+    end)
+    test("manual mode records finished-book events without uploading",function()
+        plugin.observed_status="reading"
+        local count=#plugin.state.completions
+        plugin:captureStatus("fixture.epub","complete")
+        equal(#plugin.state.completions,count+1)
+        equal(plugin.state.enabled,false);equal(job,nil)
+        assert(durable.completions[#durable.completions].time)
+    end)
+    test("stopping cancels a manual sync waiting for connectivity",function()
+        online=false;deferred_online={}
+        plugin:startSync(true)
+        equal(#deferred_online,1)
+        plugin:stopSync()
+        local queued=#scheduled
+        online=true
+        deferred_online[1]()
+        equal(job,nil);equal(#scheduled,queued)
+        step();equal(job,nil)
+        deferred_online=nil
+    end)
+    test("retrying uncertain uploads requires confirmation and ordinary sync cannot resend",function()
+        local engine=plugin:ensureEngine()
+        engine.state.completions={}
+        local posts=0
+        request_handler=function(method,path)
+            if method=="GET" and path:find("/books",1,true) then
+                return {results={{id=8,title="Worker test",author="Author",status="finished"}},next=require("json").util.null}
+            elseif method=="GET" then return {results={},next=require("json").util.null} end
+            posts=posts+1;return {results={{status="created",session_id=101}}}
+        end
+        plugin:retryFailedItems()
+        local confirm=shown[#shown]
+        assert(confirm.ok_callback and confirm.text:find("uncertain",1,true))
+        equal(job,nil);equal(posts,0)
+        plugin:startSync(true)
+        for _=1,30 do step();if job then finishRequest() end;if engine.check_complete then break end end
+        equal(posts,0)
+        plugin:retryFailedItems()
+        online=false;deferred_online={}
+        shown[#shown].ok_callback()
+        equal(#deferred_online,1);equal(job,nil)
+        online=true;deferred_online[1]();deferred_online=nil
+        for _=1,30 do step();if job then finishRequest() end;if engine.check_complete then break end end
+        equal(posts,1);assert(engine.state.acks["cancelled-row"])
+        equal(plugin.state.enabled,false)
+    end)
+    test("reading status toggle defaults on and persists independently of automatic uploads",function()
+        local menu={};plugin:addToMainMenu(menu)
+        local option
+        for _,item in ipairs(menu.readwisebook.sub_item_table) do
+            if item.text=="Mark new books as reading" then option=item end
+        end
+        assert(option and option.checked_func())
+        local before=api_calls
+        option.callback();equal(option.checked_func(),false);equal(durable.auto_reading_status,false)
+        equal(plugin.state.enabled,false);equal(job,nil);equal(api_calls,before)
+        option.callback();assert(option.checked_func() and durable.auto_reading_status)
+        equal(plugin.state.enabled,false);equal(api_calls,before)
+    end)
+    test("finished status toggle persists separately and keeps captured completion dates",function()
+        local menu={};plugin:addToMainMenu(menu)
+        local option
+        for _,item in ipairs(menu.readwisebook.sub_item_table) do if item.text=="Mark books as finished" then option=item end end
+        assert(option and option.checked_func())
+        local JSON=require("json")
+        local before,events,reading=api_calls,JSON.encode(plugin.state.completions),plugin.state.auto_reading_status
+        option.callback();equal(option.checked_func(),false);equal(durable.auto_finished_status,false)
+        equal(JSON.encode(plugin.state.completions),events);equal(plugin.state.auto_reading_status,reading)
+        equal(plugin.state.enabled,false);equal(job,nil);equal(api_calls,before)
+        option.callback();assert(option.checked_func() and durable.auto_finished_status)
+        equal(JSON.encode(plugin.state.completions),events);equal(api_calls,before)
+    end)
+    test("book exclusions are selectable, persisted and absent from held status",function()
+        local key="md5:guide"
+        native_books={{book=key,title="KOReader Quickstart Guide"}}
+        plugin.state.meta[key]={title="KOReader Quickstart Guide",authors="N/A",md5="guide"}
+        plugin.state.errors[key]="Missing native title/author"
+        local items=plugin:bookExclusions()
+        local guide
+        for _,item in ipairs(items) do if item.text:find("KOReader Quickstart Guide",1,true) then guide=item end end
+        assert(guide and not guide.checked_func())
+        guide.callback()
+        assert(guide.checked_func() and durable.excluded[key])
+        plugin:showQueue()
+        assert(not shown[#shown].text:find("KOReader Quickstart Guide",1,true))
+        assert(shown[#shown].text:find("1 book excluded",1,true))
+        equal(job,nil);equal(plugin.state.enabled,false)
+        guide.callback();assert(not guide.checked_func() and not durable.excluded[key])
+    end)
+    test("exclusion menu refreshes native titles and hides removed books without erasing saved exclusions",function()
+        local key="md5:guide"
+        plugin.state.excluded[key]=true
+        local before=api_calls
+        native_books={{book=key,title="Updated guide"},{book="md5:new",title="A new book"}}
+        local items=plugin:bookExclusions()
+        equal(#items,2);equal(items[1].text,"A new book");equal(items[2].text,"Updated guide")
+        assert(items[2].checked_func())
+        native_books={}
+        items=plugin:bookExclusions();equal(#items,1);equal(items[1].enabled,false)
+        assert(plugin.state.excluded[key] and plugin.state.meta[key])
+        native_books={{book=key,title="Returned guide"}}
+        items=plugin:bookExclusions();equal(#items,1);assert(items[1].checked_func())
+        equal(api_calls,before);equal(job,nil)
+        plugin.state.excluded[key]=nil
+    end)
+    test("unavailable native history gives a disabled error instead of stale exclusion entries",function()
+        native_books_error="Cannot read native statistics."
+        local items=plugin:bookExclusions()
+        equal(#items,1);equal(items[1].enabled,false)
+        equal(items[1].text,native_books_error)
+        native_books_error=nil
+    end)
+    test("upgrades with existing upload state retain entire history without a setup prompt",function()
+        plugin.state.history_range,plugin.state.history_start=nil,nil
+        assert(next(plugin.state.acks))
+        local before=#shown
+        assert(plugin:ensureHistoryChoice(function() error("must not prompt") end))
+        equal(#shown,before);equal(plugin.state.history_range,"all");equal(plugin.state.history_start,0)
+    end)
+    test("history menu changes stop current work, persist the cutoff and leave automatic uploads off",function()
+        plugin:startSync(true);step();assert(job)
+        local future
+        for _,item in ipairs(plugin:historyMenu()) do if item.text:find("Future only",1,true) then future=item end end
+        assert(future);future.callback()
+        equal(job,nil);equal(plugin.state.enabled,false)
+        equal(durable.history_range,"future");equal(durable.history_start,now)
+        local cutoff=now
+        now=now+1000;future.callback();equal(plugin.state.history_start,cutoff)
+        local before=api_calls
+        plugin:onResume();step();equal(api_calls,before)
+    end)
+    os.time=old_time
+    G_reader_settings=old_reader
+    for name in pairs(stubs) do package.loaded[name] = saved[name] end
+end
