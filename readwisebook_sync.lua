@@ -30,6 +30,19 @@ local function matches(meta, book)
     if isbn(meta.isbn) and product and isbn(product.isbn) == isbn(meta.isbn) then return true end
     return text(meta.title) ~= "" and text(meta.title) == text(book.title) and text(meta.authors) == text(book.author)
 end
+local function titleWords(title)
+    return text(type(title)=="string" and title:gsub("&"," and "):gsub("%p"," ") or "")
+end
+local function likelyMatch(meta,book)
+    local author=text(meta.authors)
+    if author=="" or author=="n/a" or author=="unknown" or author~=text(book.author) then return false end
+    local title,other=titleWords(meta.title),titleWords(book.title)
+    if title=="" or other=="" then return false end
+    if title==other then return true end
+    local base=type(meta.title)=="string" and meta.title:match("^(.-):")
+    local other_base=type(book.title)=="string" and book.title:match("^(.-):")
+    return (base and titleWords(base)==other) or (other_base and titleWords(other_base)==title) or false
+end
 local function utc(t) return os.date("!%Y-%m-%dT%H:%M:%SZ",t) end
 
 function Sync.new(state, source, request, persist)
@@ -63,6 +76,10 @@ end
 
 function Sync:included(book,time)
     return not self.state.excluded[book] and H.inRange(time,self.state.history_start)
+end
+
+function Sync:completionIncluded(event)
+    return self.state.auto_finished_status~=false and self:included(event.book,event.time)
 end
 
 function Sync:historyLabel()
@@ -128,7 +145,7 @@ function Sync:status(context)
     for _,manifest in ipairs(self.state.manifests) do for _,part in ipairs(manifest.parts) do
         if self:included(part.book,part.start) then active_books[part.book]=true end
     end end
-    for _,event in ipairs(self.state.completions) do if self:included(event.book,event.time) then active_books[event.book]=true end end
+    for _,event in ipairs(self.state.completions) do if self:completionIncluded(event) then active_books[event.book]=true end end
     local function hold(book,reason)
         if self.state.excluded[book] or ((self.state.history_start or 0)>0 and not active_books[book]) then return end
         held[book]=held[book] or {title=(self.state.meta[book] or {}).title or "Unidentified book",reasons={},seen={}}
@@ -147,7 +164,7 @@ function Sync:status(context)
         end
     end
     for _,event in ipairs(self.state.completions) do
-        if not event.done and self:included(event.book,event.time) then
+        if not event.done and self:completionIncluded(event) then
             completions=completions+1
             if event.wait_for_close then hold(event.book,"Close this book to send its finished date.")
             elseif self.check_complete then hold(event.book,"Its finished date is waiting for earlier reading to sync.") end
@@ -270,20 +287,21 @@ function Sync:link(key,meta)
         self.state.errors[key]="Conflicting saved book identities need review.";return false
     end
     if self.state.maps[key] then return true end
-    local exact,titles,isbns={},{},{}
+    local exact,titles,isbns,likely={},{},{},{}
     for _,book in ipairs(self.books) do
         if type(book.id)=="number" then
             local product=value(book.product)
             if isbn(meta.isbn) and product and isbn(product.isbn)==isbn(meta.isbn) then isbns[#isbns+1]=book end
             if matches(meta,book) then exact[#exact+1]=book end
             if text(meta.title)~="" and text(meta.title)==text(book.title) then titles[#titles+1]=book end
+            if book.status~="deleted" and likelyMatch(meta,book) then likely[#likely+1]=book end
         end
     end
     if #isbns>0 then exact=isbns end
-    if #exact==1 and exact[1].status~="deleted" then
+    if #exact==1 and exact[1].status~="deleted" and (#isbns>0 or #likely<=1) then
         self.state.maps[key],self.state.creates[key]=exact[1].id,nil;self:save();return true
     end
-    local candidates=#exact>0 and exact or titles
+    local candidates=#isbns>0 and isbns or (#likely>0 and likely or (#exact>0 and exact or titles))
     if #candidates>0 then
         self.choices[key]={title=meta.title,candidates=candidates}
         self.state.errors[key]="Choose the destination book in Resolve books."
@@ -419,6 +437,7 @@ function Sync:preparePart(manifest,part)
             self.state.errors[part.book]="Finished book: use Start reread before uploading new reading."
             self.held[part]=true;return
         end
+        if self.state.auto_reading_status==false then return payload,sessions end
         local update={id=id,status="currently_reading"}
         if not value(book.started_reading_at) then update.started_reading_at=utc(read.start) end
         local result,update_error=self:call("PATCH","/books",{items={update}})
@@ -484,7 +503,7 @@ function Sync:part(manifest,part)
 end
 
 function Sync:completion(event)
-    if not self:included(event.book,event.time) then return end
+    if not self:completionIncluded(event) then return end
     local reads=self.state.readthroughs[event.book] or {}
     local latest=reads[#reads]
     local superseded=latest and latest.synced and latest.start>event.time
@@ -548,7 +567,7 @@ function Sync:step(manual)
                 if earliest[part.book]==part and not self.held[part] and not blocked[part.book] then
                     local waiting=false
                     for _,event in ipairs(self.state.completions) do
-                        if self:included(event.book,event.time) and not event.done and not event.wait_for_close and event.book==part.book and event.time<=part.start
+                        if self:completionIncluded(event) and not event.done and not event.wait_for_close and event.book==part.book and event.time<=part.start
                             and not self.state.errors[event.book] and not self.held[event.book] then
                             -- A close-flushed row may be behind the old cursor, even when manifests already exist.
                             if self.pending or (not self.scan_done and (not self.cursor or self.cursor.time<event.time)) then
@@ -615,7 +634,7 @@ function Sync:step(manual)
         self.pending=nil;return true
     end
     for _,event in ipairs(self.state.completions) do
-        if self:included(event.book,event.time) and not event.done and not event.wait_for_close and not blocked[event.book] and not self.held[event.book] and not self.state.errors[event.book] then
+        if self:completionIncluded(event) and not event.done and not event.wait_for_close and not blocked[event.book] and not self.held[event.book] and not self.state.errors[event.book] then
             if not self.state.maps[event.book] then
                 local linked=self:link(event.book,self.state.meta[event.book] or {})
                 if linked==nil then return true end

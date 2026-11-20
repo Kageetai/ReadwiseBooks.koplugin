@@ -1,13 +1,13 @@
 # Readwise Books for KOReader
 
-Version **0.2.14** syncs native KOReader reading statistics and explicit completion
+Version **0.2.17** syncs native KOReader reading statistics and explicit completion
 to Readwise Books over REST. Target: **KOReader v2026.07.1**, Android / Palma 2.
 Automatic uploads are **off by default**. Sync now works with that switch off.
 Your existing access token stays compatible.
 
 ## Install or upgrade
 
-Close KOReader. Extract `dist/readwisebook-0.2.14.zip` into KOReader's `plugins/`
+Close KOReader. Extract `dist/readwisebook-0.2.17.zip` into KOReader's `plugins/`
 folder, keeping its `readwisebook.koplugin/` directory intact. Restart KOReader.
 
 Or run from this repository with USB debugging enabled:
@@ -21,6 +21,49 @@ adb shell rm -f /sdcard/koreader/plugins/readwisebook.koplugin/readwisebook_mcp.
 These seven Lua files are the complete runtime plugin. The Android path above is
 an assumption; use your actual KOReader directory if different. Tests, Git files,
 and desktop dependencies do not belong on the device.
+
+## Changes in 0.2.17
+
+**Mark books as finished** controls whether a book marked finished in KOReader
+moves to Readwise's **Finished** shelf with its saved completion date on the next
+sync. It defaults to on and works with automatic uploads and manual Sync now.
+It is separate from **Mark new books as reading**.
+
+With it off, completion dates stay saved locally without holding up session
+uploads or leaving a completed run waiting on finished-date updates. Re-enabling
+sends eligible saved dates on the next sync. Older completions cannot overwrite
+a newer confirmed completion or synced reread. Native reread boundaries and
+session duplicate safeguards remain unchanged.
+
+## Changes in 0.2.16
+
+**Mark new books as reading** controls whether newly recorded reading moves a
+book to Readwise's **Currently reading** shelf on its next reading upload.
+It defaults to on, preserving the previous behavior. It works with automatic
+uploads and with Sync now while Automatic uploads is off.
+
+Opening a book alone does not move it. Historical imports do not move shelves.
+With this option off, sessions and explicit finished-book updates still upload;
+existing shelves and start dates are not reset. Already finished books retain
+the Start reread safeguard. Re-enabling applies to later eligible reading uploads
+and does not replay already uploaded sessions or retroactively change old books.
+
+## Changes in 0.2.15
+
+Before creating a new book, sync now checks for likely same-author title
+variants: `&` versus `and`, punctuation/spacing, and a colon subtitle present
+on only one title. Likely matches require a choice in **Resolve books**, even
+when there is only one candidate. They are never linked automatically.
+
+Choices show the origin category, shelf, and Readwise ID so you can distinguish
+an owned ebook from other copies. A unique valid ISBN still takes priority. An exact title requires a choice
+when another plausible same-author copy exists. Saved mappings remain unchanged.
+
+A separate tested maintenance helper, `scripts/migrate_sessions.lua`, supports
+journaled session migration between known book IDs. It is excluded from the
+plugin ZIP and is not a new automatic sync feature. It verifies copies before
+removing originals, and never automatically resends an uncertain copy. Normal
+sync still has no session-deletion action.
 
 ## Changes in 0.2.14
 
@@ -327,7 +370,7 @@ settings file. No authenticated writes were performed during host development.
 Independent review identified three issues in 0.2.0: mutable upload identity,
 close-flush ordering, and single-page reading status. Version 0.2.1 addresses
 those findings with regression coverage. Follow-up independent review found no
-blockers, including the final legacy-identity safeguard. The current release passes all 155 Lua tests; the independent status review found no blockers.
+blockers, including the final legacy-identity safeguard. The current release passes all 178 Lua tests; the independent status review found no blockers.
 
 ## Development
 
@@ -346,7 +389,7 @@ python3 scripts/package.py
 ```
 
 Packaging uses only Python 3's standard library. An optional first argument
-selects the output path; the default is `dist/readwisebook-0.2.14.zip`.
+selects the output path; the default is `dist/readwisebook-0.2.17.zip`.
 
 Lua tests need KOReader's LuaJSON library and LPeg. Host verification uses LuaJSON
 commit `6ecaf9bea8b121a9ffca5a470a2080298557b55d` and LPeg 1.1.0 outside the repo.

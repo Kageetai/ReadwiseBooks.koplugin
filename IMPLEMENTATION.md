@@ -204,3 +204,25 @@ LuaJIT syntax, and whitespace checks passed. Source ZIP: dist/readwisebook-0.2.0
 
 - Removed the Tools sorting hint at the user's request. Set the native menu item's `new` marker and explicit stable ID, bypassing automatic NEW text while retaining KOReader's original orphan-menu placement. Other plugins and menu settings remain untouched.
 - All 155 Lua tests and packaging checks pass. Built `dist/readwisebook-0.2.14.zip`; on-device menu acceptance remains untested.
+
+## Destination choices and owned-ebook migration — 0.2.15
+
+- Recognize conservative same-author title variants: ampersand/and, ASCII punctuation/spacing, and an optional colon subtitle on one title. Require Resolve books selection for likely matches, including a singleton or an exact title with another plausible copy. A unique validated ISBN retains priority. Choice labels distinguish owned ebooks, other copies, shelves, and IDs. Existing saved mappings are unchanged automatically.
+- Added a separate maintenance helper outside the runtime ZIP. It snapshots validated finished ebook sessions to a durable journal, writes uncertainty before batched copies, reconciles exact destination matches, and never automatically resends an uncertain absent copy. It verifies all copies before deleting the original IDs and verifies both books afterward. DELETE is supported only for sessions in the HTTP wrapper; ordinary sync has no deletion action.
+- Review caught a failed-preflight retry hazard; snapshots are assigned only after source validation, and retrying the same invalid journal is covered. Regression coverage also includes uncertain/lost responses, duplicate destination records, partial deletion, destination selection, title variants, author/subtitle distinctions, deleted candidates, and the exact-title/owned-alternative case.
+- At the user's explicit request, migrated all 80 sessions from 8779211 to owned ebook 8870437 entirely on the Palma. Final read-back found zero active source sessions and exactly 80 unique destination copies. Persisted the live plugin mapping to 8870437 without clearing native acknowledgments. Automatic uploads was temporarily paused and restored to its prior enabled state. Temporary code and reports were removed; the credential-free recovery journal remains in device settings. Empty book entries were not deleted, and the separate catalog copy was untouched.
+- All 168 Lua tests, syntax, packaging, ZIP integrity, and workflow checks pass. Built `dist/readwisebook-0.2.15.zip`. Focused migration review found no remaining blockers; future-choice UI acceptance on the Palma remains untested. The installed runtime remains 0.2.14 until the user installs the new ZIP.
+
+## Optional reading-shelf promotion — 0.2.16
+
+- Added Mark new books as reading, enabled by default to preserve existing behavior. Actual locally recorded reading promotes its destination to Currently reading on an eligible reading upload, including manual sync with Automatic uploads off. Merely opening a book and importing old statistics do not promote it.
+- Disabling skips only the automatic reading-status PATCH. Native capture, session uploads, finished-book safeguards, explicit completion, and existing start dates retain their behavior. Toggle changes stop active work, persist the preference, and resume only when Automatic uploads is enabled. Re-enabling applies to later uploads without replaying acknowledgments.
+- Added regression coverage for default/on/off, manual mode, fresh destination creation, preserved start dates, re-enabling, finished/reread safety, explicit completion, and menu persistence without uploads. An exposed host SQLite fixture finalization race was corrected by explicitly closing setup statements.
+- All 173 Lua tests and packaging checks pass. Built `dist/readwisebook-0.2.16.zip`; the setting has not been tested or installed on the Palma.
+
+## Optional Finished shelf updates — 0.2.17
+
+- Added Mark books as finished, default on and independent of reading-shelf promotion and Automatic uploads. Explicit KOReader completion moves the book to Finished with its captured date on the next eligible automatic/manual sync.
+- Disabled completion sync keeps dates and local reread boundaries intact, but skips the remote update, chronological completion barrier, and pending/held completion counts. Session uploads can finish cleanly. Re-enabling sends eligible saved dates; existing supersession checks prevent older events from overwriting newer confirmed completions or synced rereads.
+- Added regression coverage for default/on/off manual sync, completion-only events without metadata/mapping, close-book flags, restart/re-enable without repeated updates, later reading across a disabled completion, and independent checkbox persistence with no network calls. Focused review found no blockers.
+- All 178 Lua tests and packaging checks pass. Built `dist/readwisebook-0.2.17.zip`; the new setting has not been installed or tested on the Palma.

@@ -40,7 +40,7 @@ jobs:
             -o "$deps/sqlite.lua"
       - name: Check Lua and Python syntax
         run: |
-          for file in *.lua tests/*.lua; do
+          for file in *.lua tests/*.lua scripts/*.lua; do
             luajit -b "$file" /dev/null
           done
           python3 -m compileall -q scripts tests

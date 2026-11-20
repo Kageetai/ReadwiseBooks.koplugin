@@ -64,6 +64,12 @@ function ReadwiseBooks:addToMainMenu(menu)
         sub_item_table = {
             { text=_("Automatic uploads"),checked_func=function() return self.state.enabled end,
                 callback=function() self:toggleSync() end },
+            { text=_("Mark new books as reading"),checked_func=function() return self.state.auto_reading_status~=false end,
+                help_text=_("On upload, move newly read books to Readwise's Currently reading shelf. Opening a book alone does not change its shelf. Finished status has its own setting."),
+                callback=function() self:toggleReadingStatus() end },
+            { text=_("Mark books as finished"),checked_func=function() return self.state.auto_finished_status~=false end,
+                help_text=_("On sync, send books you mark finished in KOReader to Readwise's Finished shelf, using the saved date. Off keeps dates locally. Re-enabling syncs saved dates."),
+                callback=function() self:toggleFinishedStatus() end },
             { text_func=function() return (shared.running or shared.waiting_online) and _("Stop current sync") or _("Sync now") end,
                 callback=function() if shared.running or shared.waiting_online then self:stopSync();self:message("Stopped. No uploads are running. Pending reading is kept.") else self:startSync(true) end end },
             { text=_("Sync status"),callback=function() self:showQueue() end },
@@ -82,7 +88,7 @@ function ReadwiseBooks:addToMainMenu(menu)
                 UIManager:show(InfoMessage:new{ text = self.last_report or _("Connection has not been tested in this KOReader session.") })
             end },
             { text = _("About this build"), callback = function()
-                UIManager:show(InfoMessage:new{ text = _("Readwise Books 0.2.14\n\nOne-way sync of native reading statistics and explicit completion. Sync now uploads non-excluded books within your chosen history range, even with Automatic uploads off. Finished dates stay saved locally. Reconstructed fractions are estimates.\n\nHistory source: Palma 2, Europe/Berlin (confirmed). Keep the device timezone consistent. No public feed posts.") })
+                UIManager:show(InfoMessage:new{ text = _("Readwise Books 0.2.17\n\nOne-way sync of native reading statistics and explicit completion. Sync now uploads non-excluded books within your chosen history range, even with Automatic uploads off. Finished dates stay saved locally. Reconstructed fractions are estimates.\n\nHistory source: Palma 2, Europe/Berlin (confirmed). Keep the device timezone consistent. No public feed posts.") })
             end },
         },
     }
@@ -145,7 +151,7 @@ function ReadwiseBooks:testConnection()
                     report = _("Connection test successful.\nAuthentication and Readwise Books library access passed.")
                 end
                 self.last_report = report .. "\nKOReader: " .. Version:getShortVersion()
-                    .. _("\nPlugin: 0.2.14")
+                    .. _("\nPlugin: 0.2.17")
                 UIManager:show(InfoMessage:new{ text = self.last_report })
             end)
         end)
@@ -217,6 +223,27 @@ function ReadwiseBooks:toggleSync()
     self:persistSync()
     if self.state.enabled then self:scheduleSync(.5)
     else self:stopSync() end
+end
+
+function ReadwiseBooks:toggleReadingStatus()
+    self:stopSync()
+    self.state.auto_reading_status=self.state.auto_reading_status==false
+    self:persistSync()
+    self:message(self.state.auto_reading_status
+        and "Newly read books will move to Currently reading on their next reading upload, including Sync now."
+        or "Starting a book will not change its shelf. Reading sessions still sync; finished status follows its own setting.")
+    if self.state.enabled then self:scheduleSync(.5) end
+end
+
+function ReadwiseBooks:toggleFinishedStatus()
+    self:stopSync()
+    self.state.auto_finished_status=self.state.auto_finished_status==false
+    self:ensureEngine():rescan()
+    self:persistSync()
+    self:message(self.state.auto_finished_status
+        and "Finished books will move to Readwise's Finished shelf with their saved dates on the next sync, including Sync now."
+        or "Finished dates stay on this device without changing Readwise's shelf. Reading sessions still sync.")
+    if self.state.enabled then self:scheduleSync(.5) end
 end
 
 function ReadwiseBooks:stopSync()
@@ -558,7 +585,8 @@ function ReadwiseBooks:bookChoices()
         local candidates={}
         for _,book in ipairs(choice.candidates) do
             local id=book.id
-            candidates[#candidates+1]={text=tostring(book.title).." / "..tostring(book.author).." ["..id.."]",
+            local origin=(book.creation_origin=="uploaded_ebook" or book.creation_origin=="bookstore_ebook") and "Owned ebook" or "API/catalog copy"
+            candidates[#candidates+1]={text=tostring(book.title).." / "..tostring(book.author).." — "..origin.." / "..tostring(book.status or "unknown shelf").." ["..id.."]",
                 enabled=book.status~="deleted",callback=function() engine:choose(bookkey,id);shared.running=false;self:startSync(true) end}
         end
         items[#items+1]={text=choice.title,sub_item_table=candidates}

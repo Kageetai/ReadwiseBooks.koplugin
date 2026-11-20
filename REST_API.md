@@ -30,3 +30,5 @@ reread markers, and lifecycle scheduling remain client responsibilities.
 Version 0.2.0 implements native-history sync using these endpoints. The REST
 connection test passed on the user's Palma 2. Authenticated writes and device
 lifecycle acceptance remain pending; no account writes were made on the host.
+
+For explicitly requested maintenance migrations, sessions cannot change their book ID via PATCH (caption only). Copy finished sessions with POST, verify full destination records, then DELETE only the verified original IDs. The helper journals uncertainty before copying and never automatically resends an uncertain missing copy. IDs and local mapping are updated only after final source/destination checks. This is separate from ordinary sync; no session-delete menu is exposed.

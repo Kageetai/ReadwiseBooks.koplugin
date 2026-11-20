@@ -9,6 +9,7 @@ local function equal(actual, expected)
     assert(actual == expected, tostring(actual) .. " ~= " .. tostring(expected))
 end
 require("tests/http")(test, equal)
+require("tests/migration")(test, equal)
 require("tests/worker")(test, equal)
 require("tests/plugin")(test, equal)
 require("tests/history")(test, equal)

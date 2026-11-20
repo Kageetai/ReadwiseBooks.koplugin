@@ -42,7 +42,7 @@ function HTTP.request(token, method, path, payload)
     end
     local route = path:match("^([^?]+)")
     if (route ~= "/books" and route ~= "/sessions") or path:find("[%s%c#]")
-        or (method ~= "GET" and method ~= "POST" and method ~= "PATCH") then
+        or (method ~= "GET" and method ~= "POST" and method ~= "PATCH" and not (method=="DELETE" and route=="/sessions")) then
         return nil, "Invalid Readwise API request."
     end
     local headers = {

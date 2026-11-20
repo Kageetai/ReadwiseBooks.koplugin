@@ -309,6 +309,111 @@ return function(test, equal)
         equal(created[2].started_at,"1970-01-01T00:33:20Z")
         equal(created[3].started_at,"1970-01-01T00:50:00Z")
     end)
+    test("new reading promotes shelves by default and toggle off still uploads manually",function()
+        for _,mode in ipairs{"default",true,false} do
+            local state={enabled=false,maps={a=8}}
+            if mode~="default" then state.auto_reading_status=mode end
+            local e,drain,created,calls=fixture({row(1)},{books={{id=8,title="Title",author="Author",status="want_to_read"}}},state)
+            e:reading("a",900);drain(true)
+            equal(#created,1);equal(e.state.enabled,false)
+            local updates=0
+            for _,call in ipairs(calls) do
+                if call.method=="PATCH" then
+                    updates=updates+1;equal(call.body.items[1].status,"currently_reading")
+                    equal(call.body.items[1].started_reading_at,"1970-01-01T00:15:00Z")
+                end
+            end
+            equal(updates,mode==false and 0 or 1)
+        end
+    end)
+    test("newly created books move from the default shelf only when reading status is enabled",function()
+        for _,enabled in ipairs{true,false} do
+            local options={books={}}
+            options.request=function(method,path)
+                if method=="POST" and path=="/books" then
+                    options.books={{id=8,title="Title",author="Author",status="want_to_read"}}
+                    return true,{results={{status="created",book_id=8}}}
+                end
+                return false
+            end
+            local e,drain,created,calls=fixture({row(1)},options,{enabled=true,auto_reading_status=enabled})
+            e:reading("a",900);drain();equal(#created,1);equal(e.state.maps.a,8)
+            local updates=0
+            for _,call in ipairs(calls) do if call.method=="PATCH" then updates=updates+1 end end
+            equal(updates,enabled and 1 or 0)
+        end
+    end)
+    test("disabled reading status preserves finished safeguards and explicit completion updates",function()
+        local e,drain,created,calls=fixture({row(1)},{},{enabled=true,maps={a=8},auto_reading_status=false})
+        e:reading("a",900);drain();equal(#created,0)
+        assert(e.state.errors.a:find("reread",1,true))
+        e:reread("a",900);e:complete("a",2000);drain()
+        equal(#created,1)
+        local finished=0
+        for _,call in ipairs(calls) do
+            if call.method=="PATCH" then equal(call.body.items[1].status,"finished");finished=finished+1 end
+        end
+        equal(finished,1)
+    end)
+    test("enabling reading status applies to later uploads and preserves an existing start date",function()
+        local rows={row(1)}
+        local e,drain,created,calls=fixture(rows,{books={{id=8,status="want_to_read",started_reading_at="1969-12-31T12:00:00Z"}}},
+            {enabled=true,maps={a=8},auto_reading_status=false})
+        e:reading("a",900);drain();equal(#created,1)
+        e.state.auto_reading_status=true;rows[#rows+1]=row(2,1100)
+        drain();equal(#created,2)
+        local updates=0
+        for _,call in ipairs(calls) do
+            if call.method=="PATCH" then updates=updates+1;equal(call.body.items[1].started_reading_at,nil) end
+        end
+        equal(updates,1)
+    end)
+    test("finished status defaults on and disabling it keeps completion local without holding manual uploads",function()
+        for _,mode in ipairs{"default",true,false} do
+            local state={enabled=false,maps={a=8}}
+            if mode~="default" then state.auto_finished_status=mode end
+            local e,drain,created,calls=fixture({row(1)},{books={{id=8,status="currently_reading"}}},state)
+            e:reading("a",900);e:complete("a",2000);drain(true)
+            equal(#created,1);equal(e.state.enabled,false)
+            local updates=0
+            for _,call in ipairs(calls) do
+                if call.method=="PATCH" then
+                    updates=updates+1;equal(call.body.items[1].status,"finished")
+                    equal(call.body.items[1].finished_reading_at,"1970-01-01T00:33:20Z")
+                end
+            end
+            equal(updates,mode==false and 0 or 1)
+            if mode==false then assert(not e.state.completions[1].done) else assert(e.state.completions[1].done) end
+            equal(e:status({}).heading,"Caught up")
+        end
+    end)
+    test("disabled completion-only events do not create books or close-book holds",function()
+        local e,drain,created,calls=fixture({},{},{enabled=true,auto_finished_status=false})
+        e:complete("a",2000,true);drain()
+        equal(#created,0);equal(e:status({}).heading,"Caught up");equal(#e:status({}).held,0)
+        for _,call in ipairs(calls) do equal(call.method,"GET") end
+        assert(not e.state.completions[1].done and e.state.completions[1].wait_for_close)
+    end)
+    test("saved completions survive disabled uploads and sync once after re-enabling",function()
+        local e,drain=fixture({},{},{enabled=true,maps={a=8},auto_finished_status=false})
+        e:complete("a",2000);drain()
+        assert(not e.state.completions[1].done)
+        local restored,again,_,calls=fixture({},{},JSON.decode(JSON.encode(e.state)))
+        again();equal(restored:status({}).heading,"Caught up")
+        restored.state.auto_finished_status=true;again();again()
+        local finished=0
+        for _,call in ipairs(calls) do if call.method=="PATCH" then finished=finished+1;equal(call.body.items[1].finished_reading_at,"1970-01-01T00:33:20Z") end end
+        equal(finished,1);assert(restored.state.completions[1].done)
+    end)
+    test("disabled completions do not block later reread sessions or overwrite them when re-enabled",function()
+        local rows={row(1,3000)}
+        local e,drain,created,calls=fixture(rows,{books={{id=8,status="currently_reading",started_reading_at="1970-01-01T00:41:40Z"}}},
+            {enabled=true,maps={a=8},auto_finished_status=false,completions={{book="a",time=1000}},readthroughs={a={{start=2500,explicit=true}}}})
+        drain();equal(#created,1);equal(e:status({}).heading,"Caught up")
+        local before=#calls;e.state.auto_finished_status=true;drain()
+        for n=before+1,#calls do assert(calls[n].method~="PATCH") end
+        assert(e.state.completions[1].done)
+    end)
     test("batches stop at completion and reread boundaries without repeated shelf writes",function()
         local e,drain,_,calls=fixture({row(1,1000),row(2,3000),row(3,3100)})
         e:reading("a",900);e:complete("a",2000);e:reread("a",2500)
@@ -595,6 +700,57 @@ return function(test, equal)
         local e,drain=fixture({row(1)},{books={{id=8,title="Different edition title",author="Different author",product={isbn="9780141439549"}}}})
         e.state.meta.a={title="Title",authors="Author",isbn="0141439548"}
         drain();equal(e.state.maps.a,8)
+    end)
+    test("likely editions wait for a choice and reuse the chosen owned ebook",function()
+        local native=row(1);native.title="I Have No Mouth & I Must Scream: Stories";native.authors="Harlan Ellison"
+        local books={
+            {id=8870437,title="I Have No Mouth and I Must Scream",author="Harlan Ellison",creation_origin="uploaded_ebook",status="currently_reading"},
+            {id=8,title="I Have No Mouth and I Must Scream",author="Harlan Ellison",creation_origin="api",status="want_to_read"},
+        }
+        local e,drain,created,calls=fixture({native},{books=books})
+        drain();assert(e.choices.a);equal(#e.choices.a.candidates,2);equal(e.state.maps.a,nil);equal(#created,0)
+        for _,call in ipairs(calls) do equal(call.method,"GET") end
+        e:choose("a",8870437);native.context=nil;drain();equal(e.state.maps.a,8870437);equal(#created,1);equal(created[1].book_id,8870437)
+        for _,call in ipairs(calls) do assert(call.path~="/books" or call.method~="POST") end
+    end)
+    test("one normalized title or subtitle match still requires a choice",function()
+        for _,titles in ipairs{{"A BOOK!","a book"},{"A Book: Stories","A Book"},{"A Book","A Book: Stories"},{"A & B","A and B"}} do
+            local native=row(1);native.title=titles[1]
+            local e,drain,created,calls=fixture({native},{books={{id=8,title=titles[2],author="AUTHOR"}}})
+            drain();assert(e.choices.a);equal(#e.choices.a.candidates,1);equal(e.state.maps.a,nil);equal(#created,0)
+            for _,call in ipairs(calls) do equal(call.method,"GET") end
+        end
+    end)
+    test("likely titles require a known matching author and retain distinct subtitles",function()
+        for _,case in ipairs{{"A Book","A Book: Stories","Other"},{"A Book","A Book: Stories",""},{"A Book","A Book: Stories","n/a"},{"A Book: One","A Book: Two","Author"},{"A Book","A Different Book","Author"},{"A Book","A Book Deluxe Edition","Author"}} do
+            local native=row(1);native.title=case[1]
+            local posts=0
+            local e,drain=fixture({native},{books={{id=8,title=case[2],author=case[3]}},request=function(method,path)
+                if method=="POST" and path=="/books" then posts=posts+1;return true,{results={{status="created",book_id=8}}} end
+                return false
+            end})
+            drain();equal(e.choices.a,nil);equal(posts,1)
+        end
+    end)
+    test("likely matches ignore deleted books and preserve uncertain creation holds",function()
+        local native=row(1);native.title="A Book: Stories"
+        local e,drain,created,calls=fixture({native},{books={{id=8,title="A Book",author="Author",status="deleted"}}},{enabled=true,creates={a=true}})
+        drain();equal(e.choices.a,nil);assert(e.state.creates.a);equal(#created,0)
+        for _,call in ipairs(calls) do equal(call.method,"GET") end
+        native.context=nil
+        local pending,run,uploaded,requests=fixture({native},{books={{id=8,title="A Book",author="Author"}}},{enabled=true,creates={a=true}})
+        run();assert(pending.choices.a and pending.state.creates.a);equal(pending.state.maps.a,nil);equal(#uploaded,0)
+        for _,call in ipairs(requests) do equal(call.method,"GET") end
+    end)
+    test("an exact title cannot hide a likely owned ebook from destination choices",function()
+        local native=row(1);native.title="I Have No Mouth & I Must Scream: Stories";native.authors="Harlan Ellison"
+        local e,drain,created,calls=fixture({native},{books={
+            {id=8779211,title=native.title,author=native.authors,creation_origin="api"},
+            {id=8870437,title="I Have No Mouth and I Must Scream",author=native.authors,creation_origin="uploaded_ebook"}}})
+        drain();equal(e.state.maps.a,nil);equal(#e.choices.a.candidates,2);equal(#created,0)
+        for _,call in ipairs(calls) do equal(call.method,"GET") end
+        e:choose("a",8870437);native.context=nil;drain()
+        equal(e.state.maps.a,8870437);equal(#created,1);equal(created[1].book_id,8870437)
     end)
     test("an invalid ISBN checksum cannot override a matching title and author",function()
         local e,drain=fixture({row(1)},{books={{id=8,title="Other",author="Other",product={isbn="9780141439549"}},{id=9,title="Title",author="Author"}}})

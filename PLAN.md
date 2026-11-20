@@ -73,7 +73,7 @@ Android cannot be assumed to run the plugin while KOReader is stopped or the dev
 
 Unlike KOSync's latest-position queue, do not replace unsent reading history with the last position for a book/day. Compatible native spans may be merged as described above. Do not silently expire source acknowledgments or skip older eligible history at a 200-entry cap. Acknowledge source rows only after server success is confirmed for all their parts; authentication failures leave history unsent and show an actionable error. Native statistics remain subject to the user's own deletion/reset/sync operations.
 
-Map locally recorded new actual reading to `currently_reading` on the next authorized sync and preserve the first recorded start date; historical imports alone must not reset an existing shelf or overwrite existing book-level dates. Map explicit KOReader completion to `finished` with its occurrence date. Upload earlier sessions before completion. Opening a completed book alone must not start a reread or reset its status. Explicit new reading after completion needs a separate local read-through marker; Readwise's book-level dates cannot represent all reread dates, so preserve local read-through boundaries and avoid claiming native reread-count support.
+Offer Mark new books as reading, default on. When enabled, map locally recorded new actual reading to `currently_reading` on the next authorized sync and preserve the first recorded start date; historical imports alone must not reset an existing shelf or overwrite existing book-level dates. Turning the option off skips only this automatic reading-shelf update: sessions and explicit completion still sync, and finished-book/reread safeguards remain active. Opening a book alone must not promote it. Re-enabling applies to subsequent eligible uploads without replaying acknowledged sessions. Offer Mark books as finished, default on and separate from reading-shelf promotion. When enabled, map explicit KOReader completion to `finished` with its occurrence date. When disabled, preserve captured dates and native reread boundaries locally, while skipping completion processing, chronological upload barriers, and pending/held completion totals. Re-enabling syncs eligible saved dates using existing newer-completion/reread supersession safeguards. Upload earlier sessions before completion. Opening a completed book alone must not start a reread or reset its status. Explicit new reading after completion needs a separate local read-through marker; Readwise's book-level dates cannot represent all reread dates, so preserve local read-through boundaries and avoid claiming native reread-count support.
 
 Readwise documents that repeating `POST /sessions` creates a second session; unlike book creation, session creation does not automatically match an existing record. Do not rely on server-side duplicate prevention. Persist confirmed destination IDs and source acknowledgments across restarts, and never resend confirmed sessions. Before retrying an uncertain request (for example, the server saved it but the response was lost), query sessions and reconcile by target book, exact timestamps, ebook fractions, and device. If a single matching session is found, save its ID and acknowledge it instead of creating another. If the outcome remains ambiguous or the lookup fails, retain the item for review or a later lookup instead of blindly resending it. This reduces duplicates but does not claim server-guaranteed exactly-once delivery.
 
@@ -114,3 +114,22 @@ Potential future improvement: optionally pull reading positions from Readwise Bo
 - KOReader stable releases: https://github.com/koreader/koreader/releases/latest
 - Native upload triggers: https://github.com/koreader/koreader/blob/v2026.07.1/plugins/kosync.koplugin/main.lua
 - Native queue behavior: https://github.com/koreader/koreader/blob/v2026.07.1/plugins/kosync.koplugin/KOSyncQueue.lua
+
+## Conservative title variants
+
+Before creating an unmatched book, offer Resolve books choices for same-known-author titles differing only by ampersand/and, punctuation/spacing, or a colon subtitle on one title. Require explicit selection even for a single likely match; do not use general fuzzy scoring or silently remap existing links. Show owned-ebook origin, shelf, and destination ID. Preserve unique validated ISBN priority. Require a choice when an exact-title entry also has plausible same-author alternatives, so an owned ebook is not hidden behind an exact catalog entry. Session migration is a separate journaled maintenance action, never an automatic remapping side effect.
+
+## Deferred: session position accuracy
+
+Revisit the [last-page discussion in readwisereader PR #51](https://github.com/Endle/readwisereader.koplugin/pull/51#discussion_r4585461723). That plugin targets Readwise Reader; validate applicability to Readwise Books separately.
+
+Our current formula starts page 2 of a two-page book at 50%, avoiding the specific top-of-last-page bug. However, it estimates every full recorded page visit as reaching that page's end: both a 5-second and a 120-second last-page visit export a 50% → 100% session. Native historical statistics do not establish an exact within-page stopping position.
+
+Before changing this behavior:
+
+- Compare actual stopping positions with Readwise Books' displayed progress after short last-page visits, closing/reopening on the same page, and ordinary page turns.
+- Test font/layout changes, image-heavy pages, and fixed-layout documents. Check whether word-based mapping is appropriate for Books rather than copying Reader-specific assumptions.
+- Keep session position separate from explicit completion and its shelf toggle. Add regression tests for any agreed calculation change.
+- Preserve frozen manifests, acknowledged sessions, and duplicate safeguards; do not silently recalculate or resend uploaded history.
+
+Deferred at the user's request on 2026-11-20. No position-calculation or remote-history change is authorized by this note.

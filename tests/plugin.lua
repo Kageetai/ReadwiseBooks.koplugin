@@ -93,6 +93,24 @@ return function(test, equal)
         plugin:addToMainMenu(menu)
         assert(menu.readwisebook)
     end)
+    test("book choices identify owned ebooks, catalog copies, shelves and IDs",function()
+        local ensure,startSync=plugin.ensureEngine,plugin.startSync
+        local selected,restarted
+        plugin.ensureEngine=function() return {choices={a={title="Title",candidates={
+            {id=8870437,title="Title",author="Author",creation_origin="uploaded_ebook",status="finished"},
+            {id=9,title="Title",author="Author",creation_origin="bookstore_ebook",status="currently_reading"},
+            {id=8,title="Title",author="Author",creation_origin="api",status="want_to_read"},
+            {id=7,title="Title",author="Author",status="deleted"},
+        }}},choose=function(_,key,id) equal(key,"a");selected=id end} end
+        plugin.startSync=function(_,manual) restarted=manual end
+        local choices=plugin:bookChoices()[1].sub_item_table
+        assert(choices[1].text:find("Owned ebook",1,true) and choices[1].text:find("finished",1,true) and choices[1].text:find("8870437",1,true))
+        assert(choices[2].text:find("Owned ebook",1,true) and choices[2].text:find("currently_reading",1,true))
+        assert(choices[3].text:find("API/catalog copy",1,true) and choices[3].text:find("want_to_read",1,true))
+        equal(choices[4].enabled,false)
+        choices[1].callback();equal(selected,8870437);equal(restarted,true)
+        plugin.ensureEngine,plugin.startSync=ensure,startSync
+    end)
     test("token replacement preserves unrelated sync state", function()
         plugin:editToken()
         local dialog = shown[#shown]
@@ -112,7 +130,7 @@ return function(test, equal)
         equal(probe_token, "replacement-token")
         assert(shown[#shown].text:find("successful"))
         assert(not shown[#shown].text:find("MCP"))
-        assert(shown[#shown].text:find("0.2.14", 1, true))
+        assert(shown[#shown].text:find("0.2.17", 1, true))
         assert(shown[#shown].text:find("v2026.07.1", 1, true))
     end)
     test("unexpected probe exceptions do not expose credentials", function()
@@ -447,6 +465,32 @@ return function(test, equal)
         for _=1,30 do step();if job then finishRequest() end;if engine.check_complete then break end end
         equal(posts,1);assert(engine.state.acks["cancelled-row"])
         equal(plugin.state.enabled,false)
+    end)
+    test("reading status toggle defaults on and persists independently of automatic uploads",function()
+        local menu={};plugin:addToMainMenu(menu)
+        local option
+        for _,item in ipairs(menu.readwisebook.sub_item_table) do
+            if item.text=="Mark new books as reading" then option=item end
+        end
+        assert(option and option.checked_func())
+        local before=api_calls
+        option.callback();equal(option.checked_func(),false);equal(durable.auto_reading_status,false)
+        equal(plugin.state.enabled,false);equal(job,nil);equal(api_calls,before)
+        option.callback();assert(option.checked_func() and durable.auto_reading_status)
+        equal(plugin.state.enabled,false);equal(api_calls,before)
+    end)
+    test("finished status toggle persists separately and keeps captured completion dates",function()
+        local menu={};plugin:addToMainMenu(menu)
+        local option
+        for _,item in ipairs(menu.readwisebook.sub_item_table) do if item.text=="Mark books as finished" then option=item end end
+        assert(option and option.checked_func())
+        local JSON=require("json")
+        local before,events,reading=api_calls,JSON.encode(plugin.state.completions),plugin.state.auto_reading_status
+        option.callback();equal(option.checked_func(),false);equal(durable.auto_finished_status,false)
+        equal(JSON.encode(plugin.state.completions),events);equal(plugin.state.auto_reading_status,reading)
+        equal(plugin.state.enabled,false);equal(job,nil);equal(api_calls,before)
+        option.callback();assert(option.checked_func() and durable.auto_finished_status)
+        equal(JSON.encode(plugin.state.completions),events);equal(api_calls,before)
     end)
     test("book exclusions are selectable, persisted and absent from held status",function()
         local key="md5:guide"

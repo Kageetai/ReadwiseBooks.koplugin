@@ -50,6 +50,17 @@ return function(test, equal)
         equal(socketutil.block_timeout, 60)
         equal(socketutil.total_timeout, -1)
     end)
+    test("maintenance deletion is restricted to sessions and sends no request body",function()
+        handler=function(request)
+            equal(request.method,"DELETE");equal(request.url,"https://readwise.io/books/api/v1/sessions?ids=1,2")
+            equal(request.source,nil)
+            assert(request.sink('{"results":[{"id":1,"status":"deleted"},{"id":2,"status":"deleted"}]}'))
+            return 1,200,{["content-type"]="application/json"}
+        end
+        assert(HTTP.request("fixture-token","DELETE","/sessions?ids=1,2"))
+        local result=HTTP.request("fixture-token","DELETE","/books?ids=1")
+        equal(result,nil)
+    end)
     test("TLS rejects mismatched, nested-wildcard, and missing SANs before headers", function()
         for _, dns_names in ipairs({ { "attacker.example" }, { "*.io" }, { "*.*.io" }, {} }) do
             names = dns_names
