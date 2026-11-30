@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main, master]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -55,3 +56,49 @@ jobs:
           python3 scripts/package.py
       - name: Check whitespace
         run: git diff --check HEAD^ HEAD
+
+  draft-release:
+    name: Create draft release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build release ZIP and notes
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+              raise SystemExit("Expected a release tag in vMAJOR.MINOR.PATCH format.")
+          version = tag[1:]
+          metadata = Path("_meta.lua").read_text(encoding="utf-8")
+          match = re.search(r'^\s*version\s*=\s*"([^"]+)"', metadata, re.MULTILINE)
+          if not match or match[1] != version:
+              raise SystemExit(f"{tag} does not match the version in _meta.lua.")
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          sections = re.split(r"^## ", changelog, flags=re.MULTILINE)
+          for section in sections[1:]:
+              heading, _, body = section.partition("\n")
+              if heading == f"Changes in {version}" and body.strip():
+                  Path("release-notes.md").write_text(body.strip() + "\n", encoding="utf-8")
+                  break
+          else:
+              raise SystemExit(f"Missing changelog notes for {tag}.")
+          PY
+          python3 scripts/package.py "dist/ReadwiseBooks-${GITHUB_REF_NAME#v}.zip"
+      - name: Upload draft to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "dist/ReadwiseBooks-${GITHUB_REF_NAME#v}.zip" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Readwise Books ${GITHUB_REF_NAME#v}" --notes-file release-notes.md
