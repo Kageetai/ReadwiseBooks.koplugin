@@ -1,12 +1,12 @@
 return function(test,equal)
-    local module=os.getenv("READWISEBOOK_SQLITE_MODULE")
+    local module=os.getenv("READWISEBOOKS_SQLITE_MODULE")
     if not module then return end
     -- Host-only adapter: these unused xsys helpers are not involved in prepare/step.
     local previous=package.loaded.xsys
     package.loaded.xsys=package.loaded.xsys or {string={}}
     local sql=dofile(module)
     package.loaded.xsys=previous
-    local Source=require("readwisebook_source")
+    local Source=require("readwisebooks_source")
     local file=os.tmpname()
     local db=sql.open(file)
     local setup=db:prepare("CREATE TABLE book(id INTEGER,title TEXT,authors TEXT,md5 TEXT)");setup:step();setup:close()
@@ -61,11 +61,11 @@ return function(test,equal)
         equal(first[1].rowid,100);equal(#first,101);equal(done,false)
         local second,_,_,finished=source:scan(cursor)
         equal(second[2].rowid,200);equal(finished,true)
-        local old=assert(source:load({{id=1,key=require("readwisebook_history").fingerprint({book="md5:digest",page=1,start_time=1030,duration=10,total_pages=1000},function(s)return s end)}}))
+        local old=assert(source:load({{id=1,key=require("readwisebooks_history").fingerprint({book="md5:digest",page=1,start_time=1030,duration=10,total_pages=1000},function(s)return s end)}}))
         equal(old[1].start_time,1030)
     end)
     test("historical backlog drains automatically across bounded SQLite batches",function()
-        local Sync=require("readwisebook_sync")
+        local Sync=require("readwisebooks_sync")
         local JSON=require("json")
         local state,posts={enabled=true},0
         local engine=Sync.new(state,Source.new(file,sql.open,function(s) return s end),function(method,path,body)
@@ -89,7 +89,7 @@ return function(test,equal)
     test("backward movement across scan batches is uploaded and acknowledged once",function()
         local edit=sql.open(file,"rw")
         edit:prepare("UPDATE page_stat_data SET page=50 WHERE rowid=101"):step();edit:close()
-        local JSON,Sync=require("json"),require("readwisebook_sync")
+        local JSON,Sync=require("json"),require("readwisebooks_sync")
         local state,posts={enabled=true},0
         local engine=Sync.new(state,Source.new(file,sql.open,function(s) return s end),function(method,path,body)
             if method=="GET" and path:find("/books",1,true) then
@@ -115,7 +115,7 @@ return function(test,equal)
         local edit=sql.open(file,"rw")
         edit:prepare("INSERT INTO page_stat_data SELECT id_book,page,start_time,duration,total_pages FROM page_stat_data WHERE rowid=100"):step()
         edit:prepare("UPDATE page_stat_data SET page=0 WHERE rowid=7"):step();edit:close()
-        local JSON,Sync=require("json"),require("readwisebook_sync")
+        local JSON,Sync=require("json"),require("readwisebooks_sync")
         local state,posts={enabled=true},0
         local engine=Sync.new(state,Source.new(file,sql.open,function(s) return s end),function(method,path,body)
             if method=="GET" and path:find("/books",1,true) then
@@ -142,7 +142,7 @@ return function(test,equal)
         edit:prepare("UPDATE page_stat_data SET page=7 WHERE rowid=7"):step();edit:close()
     end)
     test("contained records across SQLite scan boundaries count once and stay unchanged",function()
-        local JSON,Sync=require("json"),require("readwisebook_sync")
+        local JSON,Sync=require("json"),require("readwisebooks_sync")
         for _,extra in ipairs{{start=4002,duration=4,active=2050},{start=4000,duration=15,active=2055}} do
             local edit=sql.open(file,"rw")
             edit:prepare(string.format("INSERT INTO page_stat_data VALUES(1,100,%d,%d,1000)",extra.start,extra.duration)):step();edit:close()
@@ -179,7 +179,7 @@ return function(test,equal)
             insert:step();insert:close()
         end
         edit:close()
-        local H=require("readwisebook_history")
+        local H=require("readwisebooks_history")
         local source=Source.new(file,sql.open,function(s) return s end)
         local ack,selected={},{}
         local cursor
@@ -200,7 +200,7 @@ return function(test,equal)
         edit=sql.open(file,"rw");edit:prepare("DELETE FROM page_stat_data WHERE rowid>205"):step();edit:close()
     end)
     test("a corrected native title cannot reimport an acknowledged 0.2.0 library",function()
-        local JSON,Sync=require("json"),require("readwisebook_sync")
+        local JSON,Sync=require("json"),require("readwisebooks_sync")
         local legacy=JSON.encode({"digest","Title","Author"})
         local state={enabled=true,meta={[legacy]={md5="digest",title="Title",authors="Author"}},maps={[legacy]=8},acks={}}
         for n=1,205 do state.acks[JSON.encode({legacy,n,1000+n*30,10,1000})]=true end
@@ -231,7 +231,7 @@ return function(test,equal)
         local edit=sql.open(file,"rw")
         edit:prepare("INSERT INTO book VALUES(2,'Manual','Author','excluded-digest')"):step()
         edit:prepare("INSERT INTO page_stat_data VALUES(2,1,1031,20000,1000)"):step();edit:close()
-        local JSON,Sync=require("json"),require("readwisebook_sync")
+        local JSON,Sync=require("json"),require("readwisebooks_sync")
         local posts=0
         local state={enabled=true,excluded={["md5:excluded-digest"]=true},maps={["md5:digest"]=8}}
         local engine=Sync.new(state,Source.new(file,sql.open,function(s) return s end),function(method,path)

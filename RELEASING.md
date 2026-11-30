@@ -9,7 +9,7 @@ plugin catalogs.
 - Description: Sync KOReader reading statistics and finished-book dates to Readwise Books.
 - Topics: `koreader-plugin`, `koreader`, `readwise`, `reading-statistics`.
 - License: `GPL-3.0-or-later`.
-- Plugin directory: `readwisebook.koplugin`.
+- Plugin directory: `ReadwiseBooks.koplugin`.
 
 Apply the description and topics when publishing is separately authorized.
 
@@ -29,7 +29,7 @@ Apply the description and topics when publishing is separately authorized.
 1. Review the repository and its history for material unsuitable for public access.
 2. Make the repository public and apply the metadata above.
 3. Publish a stable GitHub Release tagged `v0.2.20`, with
-   `dist/readwisebook-0.2.20.zip` attached. A committed ZIP or CI build alone is
+   `dist/ReadwiseBooks-0.2.20.zip` attached. A committed ZIP or CI build alone is
    not a GitHub Release. Use the matching CHANGELOG entry as release notes.
 4. Replace the README's preparation notice with release-download instructions.
 5. After Storefront's next catalog rebuild, refresh its catalog and verify search,

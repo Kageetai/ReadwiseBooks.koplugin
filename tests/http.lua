@@ -25,7 +25,7 @@ return function(test, equal)
     package.loaded["socket.http"] = { request = function(request) return handler(request) end }
     package.loaded.socketutil = socketutil
     package.loaded.ltn12 = { source = { string = function(body) return function() return body end end } }
-    local HTTP = require("readwisebook_http")
+    local HTTP = require("readwisebooks_http")
     test("HTTPS pins endpoint, verifies TLS, forbids redirects, and restores timeouts", function()
         handler = function(request)
             equal(request.url, "https://readwise.io/books/api/v1/books?limit=1")

@@ -1,4 +1,4 @@
-local H = require("readwisebook_history")
+local H = require("readwisebooks_history")
 local JSON = require("json")
 local Sync = {}
 Sync.__index = Sync

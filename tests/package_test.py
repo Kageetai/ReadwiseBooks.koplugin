@@ -15,16 +15,16 @@ class PackageTest(unittest.TestCase):
             subprocess.run(["python3", str(script), output.name], cwd=folder, check=True)
             with zipfile.ZipFile(output) as archive:
                 self.assertEqual(set(archive.namelist()), {
-                    "readwisebook.koplugin/_meta.lua",
-                    "readwisebook.koplugin/main.lua",
-                    "readwisebook.koplugin/readwisebook_http.lua",
-                    "readwisebook.koplugin/readwisebook_history.lua",
-                    "readwisebook.koplugin/readwisebook_source.lua",
-                    "readwisebook.koplugin/readwisebook_sync.lua",
-                    "readwisebook.koplugin/readwisebook_worker.lua",
-                    "readwisebook.koplugin/readwisebook_settings.lua",
-                    "readwisebook.koplugin/README.md",
-                    "readwisebook.koplugin/LICENSE",
+                    "ReadwiseBooks.koplugin/_meta.lua",
+                    "ReadwiseBooks.koplugin/main.lua",
+                    "ReadwiseBooks.koplugin/readwisebooks_http.lua",
+                    "ReadwiseBooks.koplugin/readwisebooks_history.lua",
+                    "ReadwiseBooks.koplugin/readwisebooks_source.lua",
+                    "ReadwiseBooks.koplugin/readwisebooks_sync.lua",
+                    "ReadwiseBooks.koplugin/readwisebooks_worker.lua",
+                    "ReadwiseBooks.koplugin/readwisebooks_settings.lua",
+                    "ReadwiseBooks.koplugin/README.md",
+                    "ReadwiseBooks.koplugin/LICENSE",
                 })
                 self.assertIsNone(archive.testzip())
                 for name in archive.namelist():

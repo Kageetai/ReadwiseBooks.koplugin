@@ -1,5 +1,5 @@
 return function(test, equal)
-    local H = require("readwisebook_history")
+    local H = require("readwisebooks_history")
     local function row(id, start, duration, page, book, total)
         return { rowid = id, key = "row" .. id, book = book or "a", start_time = start,
             duration = duration, page = page or 1, total_pages = total or 100 }

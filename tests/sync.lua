@@ -1,6 +1,6 @@
 return function(test, equal)
-    local Sync = require("readwisebook_sync")
-    local H, JSON = require("readwisebook_history"), require("json")
+    local Sync = require("readwisebooks_sync")
+    local H, JSON = require("readwisebooks_history"), require("json")
     local function fixture(rows, options, state)
         options = options or {}
         local created, calls, saves, saved = {}, {}, 0
