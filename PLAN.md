@@ -10,7 +10,7 @@ Use a personal Readwise access token, following Endle/readwisereader: enter it i
 
 ## Approach
 
-Use a standalone `readwisebook.koplugin` Lua plugin with KOReader's existing HTTP, JSON, settings, network, and statistics facilities. Connect directly to the documented Readwise Books REST API at `https://readwise.io/books/api/v1/`. No MCP, Node.js installation, or desktop relay is needed on the device.
+Use a standalone `ReadwiseBooks.koplugin` Lua plugin with KOReader's existing HTTP, JSON, settings, network, and statistics facilities. Connect directly to the documented Readwise Books REST API at `https://readwise.io/books/api/v1/`. No MCP, Node.js installation, or desktop relay is needed on the device.
 
 Extending Endle/readwisereader would combine article download/highlight features with an unrelated book-session feature. A desktop relay adds an always-available dependency. Neither is needed for this scope. The user approved a standalone plugin and the switch to REST after checking API coverage.
 
@@ -18,7 +18,7 @@ First implementation milestone: prove token authentication with a read-only `GET
 
 ## Settings and book identity
 
-Store plugin settings in `settings/readwisebook.lua`, separate from `readwisereader.lua`. Provide token entry, connection test, one global Automatic uploads toggle, Sync now, Sync status, and retry failed items. While a run is active, Sync now becomes Stop current sync. Do not automatically read another plugin's credential file.
+Store plugin settings in `settings/readwisebooks.lua`, separate from `readwisereader.lua`. Provide token entry, connection test, one global Automatic uploads toggle, Sync now, Sync status, and retry failed items. While a run is active, Sync now becomes Stop current sync. Do not automatically read another plugin's credential file.
 
 Token replacement assumes the same Readwise account and preserves pending work, book mappings, and acknowledgments. Warn in the token settings that switching accounts is unsupported: pending work will use the new credentials and existing destination IDs may no longer be valid. Account detection and migration are outside this version. Leave native statistics unchanged.
 

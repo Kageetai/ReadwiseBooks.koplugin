@@ -29,7 +29,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y luajit lua-lpeg libsqlite3-dev
-          deps="$RUNNER_TEMP/readwisebook-deps"
+          deps="$RUNNER_TEMP/readwisebooks-deps"
           mkdir -p "$deps/luajson"
           curl --fail --silent --show-error --location --retry 3 \
             https://codeload.github.com/harningt/luajson/tar.gz/6ecaf9bea8b121a9ffca5a470a2080298557b55d \
@@ -46,8 +46,8 @@ jobs:
           python3 -m compileall -q scripts tests
       - name: Run Lua tests including real SQLite fixtures
         env:
-          LUA_PATH: ${{ runner.temp }}/readwisebook-deps/luajson/lua/?.lua;;
-          READWISEBOOK_SQLITE_MODULE: ${{ runner.temp }}/readwisebook-deps/sqlite.lua
+          LUA_PATH: ${{ runner.temp }}/readwisebooks-deps/luajson/lua/?.lua;;
+          READWISEBOOKS_SQLITE_MODULE: ${{ runner.temp }}/readwisebooks-deps/sqlite.lua
         run: luajit tests/run.lua
       - name: Check packaging and build ZIP
         run: |

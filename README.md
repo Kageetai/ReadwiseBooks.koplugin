@@ -7,7 +7,7 @@ Automatic uploads are **off by default**. No reading sessions are posted to your
 public feed.
 
 Version **0.2.20**. This is a community plugin, unaffiliated with Readwise or KOReader.
-See the [changelog](https://github.com/Kageetai/readwisebook.koplugin/blob/master/CHANGELOG.md)
+See the [changelog](https://github.com/Kageetai/ReadwiseBooks.koplugin/blob/master/CHANGELOG.md)
 for version history.
 
 ## Requirements and compatibility
@@ -34,18 +34,24 @@ python3 scripts/package.py
 ```
 
 1. Close KOReader.
-2. Extract `dist/readwisebook-0.2.20.zip` into KOReader's `plugins/` folder.
-3. Confirm the result is `plugins/readwisebook.koplugin/main.lua`, with no extra
+2. Extract `dist/ReadwiseBooks-0.2.20.zip` into KOReader's `plugins/` folder.
+3. Confirm the result is `plugins/ReadwiseBooks.koplugin/main.lua`, with no extra
    nested directory, then restart KOReader.
 
 On Android, the plugin directory is commonly `/sdcard/koreader/plugins/`; use your
 actual KOReader directory. The ZIP contains the complete runtime plugin and its
 license. Tests and desktop dependencies do not belong on the device.
 
-**Upgrading:** keep `settings/readwisebook.lua` and its backup files. They contain
-your token, preferences, book mappings, and upload acknowledgments. Deleting them
-can make previously uploaded history eligible for import again. No reset or token
-re-entry is required when upgrading from 0.2.x.
+**Upgrading from `readwisebook.koplugin`:** With KOReader closed, move the old
+plugin folder out of `plugins/`. Before starting the renamed plugin, copy
+`settings/readwisebook.lua` to `settings/readwisebooks.lua` and, if present,
+`settings/readwisebook.lua.old` to `settings/readwisebooks.lua.old`. If the renamed
+plugin already has a settings file, back it up and check which file holds your
+latest sync history before replacing anything.
+
+Keep `settings/readwisebooks.lua` and its backup. These files contain your token,
+preferences, book mappings, and upload acknowledgments. Deleting them can make
+previously uploaded history eligible for import again.
 
 ## First sync
 
@@ -143,7 +149,7 @@ an explicit retry was approved for this run; multiple matches or overlaps always
 stay held. Failed lookups never authorize resending.
 
 Credentials, mappings, acknowledgments, manifests, read-throughs, and completion
-events live in **`settings/readwisebook.lua`**, outside the plugin directory.
+events live in **`settings/readwisebooks.lua`**, outside the plugin directory.
 Keep this file across upgrades: deleting acknowledgments can make history eligible
 for re-import. It contains a plaintext token, so protect its backups. Replacing a
 token assumes the same account; switching accounts is unsupported.
@@ -181,7 +187,7 @@ Use Sync history to choose dates and Exclude books to skip titles.
 - Test Start reread separately from merely opening a completed book.
 - Compare displayed progress in Readwise; API field support alone does not prove it.
 
-Report errors through [GitHub issues](https://github.com/Kageetai/readwisebook.koplugin/issues)
+Report errors through [GitHub issues](https://github.com/Kageetai/ReadwiseBooks.koplugin/issues)
 when the repository is public. Include your KOReader version, device model, and
 Sync status error. Do not share your token or settings file. Host tests cannot
 establish device lifecycle or live API behavior.
@@ -208,13 +214,13 @@ python3 scripts/package.py
 ```
 
 Packaging uses only Python 3's standard library. An optional first argument
-selects the output path; the default is `dist/readwisebook-0.2.20.zip`.
+selects the output path; the default is `dist/ReadwiseBooks-0.2.20.zip`.
 
 Lua tests need KOReader's LuaJSON library and LPeg. Host verification uses LuaJSON
 commit `6ecaf9bea8b121a9ffca5a470a2080298557b55d` and LPeg 1.1.0 outside the repo.
 Set `LUA_PATH` and `LUA_CPATH` when these are not installed globally. Optional real
 SQLite coverage uses the upstream `lua-ljsqlite3/init.lua` file specified with
-`READWISEBOOK_SQLITE_MODULE`; it creates only a temporary fixture database.
+`READWISEBOOKS_SQLITE_MODULE`; it creates only a temporary fixture database.
 
 The ZIP is built from an explicit source allowlist and excludes local settings,
 credentials, tests, and development dependencies. Design: PLAN.md; REST coverage:

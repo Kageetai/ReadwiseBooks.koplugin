@@ -1,14 +1,14 @@
 local DataStorage = require("datastorage")
 local InfoMessage = require("ui/widget/infomessage")
 local InputDialog = require("ui/widget/inputdialog")
-local LuaSettings = require("readwisebook_settings")
+local LuaSettings = require("readwisebooks_settings")
 local NetworkMgr = require("ui/network/manager")
 local UIManager = require("ui/uimanager")
 local Version = require("version")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local _ = require("gettext")
 local shared = {}
-local SETTINGS_FILE = DataStorage:getSettingsDir() .. "/readwisebook.lua"
+local SETTINGS_FILE = DataStorage:getSettingsDir() .. "/readwisebooks.lua"
 local HISTORY_OPTIONS={
     {mode="future",text="Future only (from now)"},
     {mode="30days",text="Last 30 days"},
@@ -23,7 +23,7 @@ local function resumeRequest(thread,...)
     end
 end
 
-local ReadwiseBooks = WidgetContainer:extend{ name = "readwisebook", is_doc_only = false }
+local ReadwiseBooks = WidgetContainer:extend{ name = "readwisebooks", is_doc_only = false }
 
 function ReadwiseBooks:init()
     local fresh=not shared.settings
@@ -57,9 +57,9 @@ function ReadwiseBooks:init()
 end
 
 function ReadwiseBooks:addToMainMenu(menu)
-    menu.readwisebook = {
+    menu.readwisebooks = {
         text = _("Readwise Books"),
-        id = "readwisebook",
+        id = "readwisebooks",
         new = true, -- Keep the original placement without KOReader's NEW prefix.
         sub_item_table = {
             { text=_("Automatic uploads"),checked_func=function() return self.state.enabled end,
@@ -100,7 +100,7 @@ function ReadwiseBooks:editToken()
         title = _("Readwise access token"),
         input = self.settings:readSetting("token") or "",
         text_type = "password",
-        description = _("Use your personal token from readwise.io/access_token. Stored in settings/readwisebook.lua.\n\nReplacing the token assumes the same account. Account switching is unsupported; future pending uploads would use the new credentials. Leave empty to remove the token."),
+        description = _("Use your personal token from readwise.io/access_token. Stored in settings/readwisebooks.lua.\n\nReplacing the token assumes the same account. Account switching is unsupported; future pending uploads would use the new credentials. Leave empty to remove the token."),
         buttons = { {
             { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
             { text = _("Save"), is_enter_default = true, callback = function()
@@ -145,7 +145,7 @@ function ReadwiseBooks:testConnection()
         UIManager:nextTick(function()
             if shared.owner.suspending then shared.testing=false;UIManager:close(progress);return end
             self:ensureWorker():run(function()
-                return require("readwisebook_http").probe(token)
+                return require("readwisebooks_http").probe(token)
             end,function(result,err)
                 shared.testing = false
                 UIManager:close(progress)
@@ -177,7 +177,7 @@ function ReadwiseBooks:persistSync()
 end
 
 function ReadwiseBooks:ensureWorker()
-    shared.worker=shared.worker or require("readwisebook_worker").new()
+    shared.worker=shared.worker or require("readwisebooks_worker").new()
     return shared.worker
 end
 
@@ -185,15 +185,15 @@ function ReadwiseBooks:backgroundRequest(method,path,body)
     local thread=assert(coroutine.running(),"Readwise requests must run in a sync coroutine")
     local token=shared.settings:readSetting("token")
     self:ensureWorker():run(function()
-        return require("readwisebook_http").request(token,method,path,body)
+        return require("readwisebooks_http").request(token,method,path,body)
     end,function(...) resumeRequest(thread,...) end)
     return coroutine.yield()
 end
 
 function ReadwiseBooks:ensureEngine()
     if not shared.engine then
-        local Source=require("readwisebook_source")
-        shared.engine=require("readwisebook_sync").new(self.state,
+        local Source=require("readwisebooks_source")
+        shared.engine=require("readwisebooks_sync").new(self.state,
             Source.new(DataStorage:getSettingsDir() .. "/statistics.sqlite3"),
             function(method,path,body)
                 return shared.owner:backgroundRequest(method,path,body)
@@ -424,7 +424,7 @@ function ReadwiseBooks:currentBook()
     local meta={md5=stats.doc_md5,title=stats.data.title,authors=stats.data.authors}
     local props=self.ui.doc_props or {}
     meta.isbn=props.isbn or (type(props.identifiers)=="string" and props.identifiers:match("[Ii][Ss][Bb][Nn]:?%s*([%dXx%-]+)"))
-    local history=require("readwisebook_history")
+    local history=require("readwisebooks_history")
     return history.bookkey(meta,history.bookKeys(self.state)),meta
 end
 
@@ -447,7 +447,7 @@ function ReadwiseBooks:captureStatus(file,status)
         local stats=settings:readSetting("stats",{})
         meta={md5=settings:readSetting("partial_md5_checksum"),title=stats.title,authors=stats.authors}
         if not meta.md5 then return end
-        local history=require("readwisebook_history")
+        local history=require("readwisebooks_history")
         key=history.bookkey(meta,history.bookKeys(self.state))
     end
     if key and status=="complete" then

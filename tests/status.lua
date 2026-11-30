@@ -1,5 +1,5 @@
 return function(test,equal)
-    local Sync,JSON=require("readwisebook_sync"),require("json")
+    local Sync,JSON=require("readwisebooks_sync"),require("json")
     local function fixture(state)
         local requests=0
         local e=Sync.new(state or {enabled=true},{scan=function() return {},nil,nil,true end},function()

@@ -1,5 +1,5 @@
 return function(test, equal)
-    local modules = { "luasettings", "dump", "libs/libkoreader-lfs", "ffi/util", "readwisebook_settings" }
+    local modules = { "luasettings", "dump", "libs/libkoreader-lfs", "ffi/util", "readwisebooks_settings" }
     local saved = {}
     for _, name in ipairs(modules) do saved[name] = package.loaded[name] end
     local real_open, real_rename = io.open, os.rename
@@ -33,8 +33,8 @@ return function(test, equal)
         fsyncOpenedFile = function() return fault ~= "fsync", "fixture-token" end,
         fsyncDirectory = function() return fault ~= "directory", "fixture-token" end,
     }
-    package.loaded.readwisebook_settings = nil
-    local Settings = require("readwisebook_settings")
+    package.loaded.readwisebooks_settings = nil
+    local Settings = require("readwisebooks_settings")
     local path = os.tmpname()
     local function write(file, bytes)
         local handle = assert(real_open(file, "wb")); assert(handle:write(bytes)); assert(handle:close())

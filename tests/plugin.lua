@@ -34,11 +34,11 @@ return function(test, equal)
     }
     local stubs = {
         datastorage = { getSettingsDir = function() return "settings" end },
-        luasettings = { open = function(_, filename) equal(filename, "settings/readwisebook.lua"); return settings end },
-        readwisebook_settings = {
-            open=function(_,filename) equal(filename,"settings/readwisebook.lua");return settings end,
+        luasettings = { open = function(_, filename) equal(filename, "settings/readwisebooks.lua"); return settings end },
+        readwisebooks_settings = {
+            open=function(_,filename) equal(filename,"settings/readwisebooks.lua");return settings end,
             readPrimary=function(_,filename)
-                equal(filename,"settings/readwisebook.lua")
+                equal(filename,"settings/readwisebooks.lua")
                 assert(not primary_missing,"Primary settings missing")
                 return {sync=durable}
             end,
@@ -64,13 +64,13 @@ return function(test, equal)
         },
         ["ui/widget/booklist"] = { setBookInfoCacheProperty = function() end },
         device = {model="Test Reader",screen={getWidth=function() return 720 end,getHeight=function() return 1280 end}},
-        readwisebook_source = { new = function()
+        readwisebooks_source = { new = function()
             return { scan=function() return {},nil,nil,true end,load=function() return {} end,
                 listBooks=listNativeBooks }
         end },
         version = { getShortVersion = function() return "v2026.07.1" end },
         gettext = function(value) return value end,
-        readwisebook_worker={new=function()
+        readwisebooks_worker={new=function()
             return {
                 run=function(worker,task,callback)
                     assert(not job,"requests must not overlap")
@@ -83,7 +83,7 @@ return function(test, equal)
                 end,
             }
         end},
-        readwisebook_http = { request=function(_,method,path,body)
+        readwisebooks_http = { request=function(_,method,path,body)
             assert(in_worker,"HTTP must not run on the UI thread")
             api_calls=api_calls+1
             if request_handler then return request_handler(method,path,body) end
@@ -103,7 +103,7 @@ return function(test, equal)
         equal(network_calls, 0)
         local menu = {}
         plugin:addToMainMenu(menu)
-        assert(menu.readwisebook)
+        assert(menu.readwisebooks)
     end)
     test("sync receives KOReader's detected device model",function()
         equal(plugin:ensureEngine().device.model,"Test Reader")
@@ -509,7 +509,7 @@ return function(test, equal)
     test("reading status toggle defaults on and persists independently of automatic uploads",function()
         local menu={};plugin:addToMainMenu(menu)
         local option
-        for _,item in ipairs(menu.readwisebook.sub_item_table) do
+        for _,item in ipairs(menu.readwisebooks.sub_item_table) do
             if item.text=="Mark new books as reading" then option=item end
         end
         assert(option and option.checked_func())
@@ -522,7 +522,7 @@ return function(test, equal)
     test("finished status toggle persists separately and keeps captured completion dates",function()
         local menu={};plugin:addToMainMenu(menu)
         local option
-        for _,item in ipairs(menu.readwisebook.sub_item_table) do if item.text=="Mark books as finished" then option=item end end
+        for _,item in ipairs(menu.readwisebooks.sub_item_table) do if item.text=="Mark books as finished" then option=item end end
         assert(option and option.checked_func())
         local JSON=require("json")
         local before,events,reading=api_calls,JSON.encode(plugin.state.completions),plugin.state.auto_reading_status

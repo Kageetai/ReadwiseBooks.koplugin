@@ -49,7 +49,7 @@ return function(test,equal)
         nextTick=function(_,fn) queued[#queued+1]=fn end,
         unschedule=function(_,fn) for i=#queued,1,-1 do if queued[i]==fn then table.remove(queued,i) end end end,
     }
-    local Worker=dofile("readwisebook_worker.lua")
+    local Worker=dofile("readwisebooks_worker.lua")
     local function tick()
         local fn=table.remove(queued,1)
         if fn then fn() end
