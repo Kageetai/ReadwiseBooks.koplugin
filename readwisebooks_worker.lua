@@ -2,6 +2,7 @@ local ffi=require("ffi")
 local native=require("ffi/util")
 local UIManager=require("ui/uimanager")
 local JSON=require("json")
+local IDLE_POLL_INTERVAL=.25
 local Worker={}
 Worker.__index=Worker
 
@@ -59,9 +60,12 @@ function Worker:run(task,callback)
             finish(result.result,result.error,result.status,result.retry)
         elseif os.time()-started>=20 then
             finish(nil,"Background request timed out. Check Wi-Fi and retry.",nil,nil,true)
-        else UIManager:scheduleIn(.05,poll) end
+        else
+            -- Drain flowing responses faster so a full pipe doesn't stall the worker.
+            UIManager:scheduleIn(available>0 and .05 or IDLE_POLL_INTERVAL,poll)
+        end
     end
-    UIManager:scheduleIn(.05,poll)
+    UIManager:scheduleIn(IDLE_POLL_INTERVAL,poll)
 end
 
 function Worker:cancel() if self.cancel_request then self.cancel_request() end end

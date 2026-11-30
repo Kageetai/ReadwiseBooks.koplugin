@@ -86,6 +86,57 @@ return function(test,equal)
         for _=1,300 do if not engine:step() then break end end
         equal(posts,3)
     end)
+    test("read-only scans are reused until native edits or older inserts",function()
+        local old_lfs=package.loaded["libs/libkoreader-lfs"]
+        package.loaded["libs/libkoreader-lfs"]={attributes=function(path)
+            local handle=io.open(path,"rb")
+            if not handle then return end
+            handle:close()
+            return {dev=1,ino=1}
+        end}
+        local JSON=require("json")
+        local source=Source.new(file,function(path,mode)
+            equal(mode,"ro")
+            return sql.open(path,mode)
+        end,function(s) return s end)
+        local scans,posts=0,0
+        source.scan=function(self,...)
+            scans=scans+1
+            return Source.scan(self,...)
+        end
+        local engine=require("readwisebooks_sync").new({enabled=true},source,function(method,path,body)
+            if method=="GET" then
+                return {results=path:find("/books",1,true) and {{id=8,title="Title",author="Author",status="finished"}} or {},next=JSON.util.null}
+            end
+            local results={}
+            for _ in ipairs(body.items) do
+                posts=posts+1;results[#results+1]={status="created",session_id=posts}
+            end
+            return {results=results}
+        end,function() end)
+        local function drain()
+            engine:begin()
+            for _=1,300 do if not engine:step() then return end end
+            error("drain did not finish")
+        end
+        drain()
+        local previous_scans,previous_posts=scans,posts
+        drain();equal(scans,previous_scans)
+        local edit=sql.open(file,"rw")
+        edit:prepare("UPDATE page_stat_data SET duration=11 WHERE rowid=1"):step()
+        edit:prepare("INSERT INTO page_stat_data VALUES(1,1,1000,10,1000)"):step()
+        edit:close()
+        drain()
+        assert(scans>previous_scans)
+        equal(posts,previous_posts+1)
+        assert(engine.state.errors["md5:digest"]:find("changed",1,true))
+        edit=sql.open(file,"rw")
+        edit:prepare("DELETE FROM page_stat_data WHERE start_time=1000"):step()
+        edit:prepare("UPDATE page_stat_data SET duration=10 WHERE rowid=1"):step()
+        edit:close()
+        source.revision_conn:close()
+        package.loaded["libs/libkoreader-lfs"]=old_lfs
+    end)
     test("backward movement across scan batches is uploaded and acknowledged once",function()
         local edit=sql.open(file,"rw")
         edit:prepare("UPDATE page_stat_data SET page=50 WHERE rowid=101"):step();edit:close()

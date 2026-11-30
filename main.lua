@@ -4,6 +4,7 @@ local InputDialog = require("ui/widget/inputdialog")
 local LuaSettings = require("readwisebooks_settings")
 local NetworkMgr = require("ui/network/manager")
 local UIManager = require("ui/uimanager")
+local util = require("util")
 local Version = require("version")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local _ = require("gettext")
@@ -167,7 +168,11 @@ function ReadwiseBooks:message(text)
     UIManager:show(InfoMessage:new{text=text})
 end
 
-function ReadwiseBooks:persistSync()
+function ReadwiseBooks:persistSync(only_if_changed)
+    if only_if_changed then
+        local ok, saved = pcall(LuaSettings.readPrimary, LuaSettings, SETTINGS_FILE)
+        if ok and util.tableEquals(saved.sync, self.state) then return end
+    end
     self.state.revision=(self.state.revision or 0)+1
     self.settings:saveSetting("sync",self.state)
     self.settings:flush()
@@ -213,9 +218,19 @@ function ReadwiseBooks:statisticsEnabled()
     return not disabled.statistics and options.is_enabled~=false
 end
 
-function ReadwiseBooks:flushStatistics()
+function ReadwiseBooks:flushStatistics(only_if_reading)
     local stats=not self.closed and self.ui.statistics
-    if stats and stats.settings.is_enabled then stats:insertDB() end
+    if not stats or not stats.settings.is_enabled then return end
+    if only_if_reading and stats.page_stat then
+        -- Native insertDB ignores zero-duration entries but still updates the database.
+        for _,entries in pairs(stats.page_stat) do
+            for _,entry in ipairs(entries) do
+                if entry[2]>0 then stats:insertDB();return end
+            end
+        end
+        return
+    end
+    stats:insertDB()
 end
 
 function ReadwiseBooks:toggleSync()
@@ -347,7 +362,7 @@ function ReadwiseBooks:startSync(interactive,retry_parts)
     if not token or token=="" then if interactive then self:message("Enter a Readwise token first.") end;return end
     if not self:statisticsEnabled() then self.sync_error="Enable KOReader's Reading statistics plugin and recording before syncing.";if interactive then self:message(self.sync_error) end;return end
     if not self:ensureHistoryChoice(function(owner) owner:startSync(interactive,retry_parts) end) then return end
-    if not NetworkMgr:isOnline() then
+    if not shared.running and not NetworkMgr:isOnline() then
         if interactive and not shared.waiting_online then
             local generation=shared.stop_generation
             shared.waiting_online=true
@@ -366,7 +381,7 @@ function ReadwiseBooks:startSync(interactive,retry_parts)
         self:scheduleSync(25-(os.time()-shared.last_attempt));return
     end
     if not shared.running then
-        self:flushStatistics()
+        self:flushStatistics(true)
         self:ensureEngine():begin(retry_parts)
         self.sync_error=nil
         shared.running=true;shared.last_attempt=os.time()
@@ -375,7 +390,7 @@ function ReadwiseBooks:startSync(interactive,retry_parts)
 end
 
 function ReadwiseBooks:drainStep()
-    if self.suspending or not NetworkMgr:isOnline() then self:stopSync();return end
+    if self.suspending then self:stopSync();return end
     if not (self.state.enabled or shared.manual) then shared.running=false;return end
     if shared.step_active then return end
     if shared.testing or (shared.worker and shared.worker.busy) then self:scheduleSync(.1);return end
@@ -397,7 +412,7 @@ function ReadwiseBooks:drainStep()
         owner.sync_error=engine.last_error
         if engine.did_request then shared.next_request=os.time()+engine.delay end
         if shared.stopping then shared.running=false;return end
-        if owner.suspending or not NetworkMgr:isOnline() then owner:stopSync();return end
+        if owner.suspending then owner:stopSync();return end
         if more then owner:scheduleSync(engine.delay)
         else
             shared.running=false
@@ -410,7 +425,7 @@ function ReadwiseBooks:drainStep()
             end
             if notify then
                 owner:stopSync()
-                local status=owner:currentSyncStatus()
+                local status=owner:currentSyncStatus(true)
                 local held=#status.held>0 and ("\n\n"..#status.held..(#status.held==1 and " book on hold." or " books on hold.").." Open Sync status for details.") or ""
                 owner:message(status.heading.."\n\n"..status.message..held)
             elseif engine.last_error and not owner.state.auth_error then owner:scheduleSync(30) end
@@ -492,12 +507,10 @@ function ReadwiseBooks:onSuspend()
     if self.suspending then return end
     self.suspending=true
     self:stopSync()
-    local saved=pcall(self.persistSync,self)
+    local saved=pcall(self.persistSync,self,true)
     UIManager:unschedule(shared.tick)
     shared.running,shared.scheduled=false,false
     if not saved then self.sync_error="Sync bookkeeping could not be saved before suspend. Check settings storage.";return end
-    -- Request connectivity under KOReader policy, but do not block suspend on uploads.
-    NetworkMgr:runWhenOnline(function() if shared.owner and not shared.owner.suspending then shared.owner:scheduleSync(.5) end end)
 end
 function ReadwiseBooks:onCloseDocument()
     local stats=self.ui.statistics
@@ -519,18 +532,20 @@ function ReadwiseBooks:onCloseDocument()
         for _,event in ipairs(self.state.completions or {}) do
             if event.book==self.book_key then event.wait_for_close=nil end
         end
-        local ok=pcall(self.persistSync,self)
+        local ok=pcall(self.persistSync,self,true)
         if ok and shared.owner then shared.owner:scheduleSync(.5) end
     end)
 end
 function ReadwiseBooks:onSaveSettings()
-    local ok=pcall(self.persistSync,self)
+    local ok=pcall(self.persistSync,self,true)
     if not ok then self.sync_error="Sync bookkeeping could not be saved. Check settings storage." end
 end
 
-function ReadwiseBooks:currentSyncStatus()
+function ReadwiseBooks:currentSyncStatus(skip_network_check)
+    local online
+    if not skip_network_check then online=NetworkMgr:isOnline() end
     local engine=self:ensureEngine()
-    return engine:status{running=shared.running or shared.step_active,scheduled=shared.scheduled or shared.waiting_online,online=NetworkMgr:isOnline(),
+    return engine:status{running=shared.running or shared.step_active,scheduled=shared.scheduled or shared.waiting_online,online=online,
         statistics_enabled=self:statisticsEnabled(),error=self.sync_error}
 end
 

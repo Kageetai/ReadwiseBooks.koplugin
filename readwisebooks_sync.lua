@@ -58,6 +58,7 @@ end
 function Sync:save() self.persist() end
 function Sync:rescan()
     self.cursor,self.scan_done,self.pending=nil,false,nil
+    self.scan_revision=nil
     self.check_complete=false
     self.in_range={}
 end
@@ -68,11 +69,9 @@ function Sync:begin(retry_parts)
     end
     self.books, self.by_id, self.sessions, self.choices, self.held = {}, {}, {}, {}, {}
     self.library_next, self.library_done = "/books?limit=500",false
-    self.cursor, self.scan_done, self.pending = nil,false,nil
+    self:rescan()
     self.delay, self.last_error = .1,nil
     self.state.errors={}
-    self.check_complete=false
-    self.in_range={}
 end
 
 function Sync:included(book,time)
@@ -98,6 +97,7 @@ function Sync:setHistoryRange(mode,now)
     self.state.history_range=mode
     self.state.history_start=mode=="all" and 0 or math.max(0,now-days*86400)
     self.source.history_start=self.state.history_start
+    self.clean_scan=nil
     self.state.errors,self.choices,self.retry_uncertain={},{},{}
     self:rescan()
     self:save()
@@ -242,6 +242,7 @@ function Sync:choose(key,id)
 end
 function Sync:setExcluded(key,exclude)
     self.state.excluded[key]=exclude and true or nil
+    self.clean_scan=nil
     self.state.errors[key],self.held[key],self.choices[key]=nil,nil,nil
     self:rescan()
     self:save()
@@ -540,20 +541,21 @@ function Sync:completion(event)
     else self.state.errors[event.book]=err or "Completion update was rejected.";self.held[event.book]=true end
 end
 
+function Sync:fetchLibraryPage()
+    local result=self:call("GET",self.library_next)
+    if not result then return false end
+    for _,book in ipairs(result.results) do
+        self.books[#self.books+1]=book;self.by_id[book.id]=book
+    end
+    self.library_next=value(result.next)
+    self.library_done=not self.library_next
+    return true
+end
+
 function Sync:step(manual)
     self.delay=.1
     self.did_request=false
     if (not self.state.enabled and not manual) or self.state.auth_error then return false end
-    if not self.library_done then
-        local result=self:call("GET",self.library_next)
-        if not result then return false end
-        for _,book in ipairs(result.results) do
-            self.books[#self.books+1]=book;self.by_id[book.id]=book
-        end
-        self.library_next=value(result.next)
-        self.library_done=not self.library_next
-        return true
-    end
     local blocked,earliest={},{}
     for _,manifest in ipairs(self.state.manifests) do
         for _,part in ipairs(manifest.parts) do
@@ -575,16 +577,27 @@ function Sync:step(manual)
                             if self.pending or (not self.scan_done and (not self.cursor or self.cursor.time<event.time)) then
                                 waiting=true;break
                             end
+                            if not self.library_done then return self:fetchLibraryPage() end
                             self:completion(event);return true
                         end
                     end
-                    if not waiting then self:part(manifest,part);return true end
+                    if not waiting then
+                        if not self.library_done then return self:fetchLibraryPage() end
+                        self:part(manifest,part);return true
+                    end
                 end
             end
         end
         if all then
             self:finishRows(manifest)
             table.remove(self.state.manifests,index);self:save();return true
+        end
+    end
+    if not self.pending and not self.scan_done and not self.cursor and self.source.revision then
+        self.scan_revision=self.source:revision()
+        if self.clean_scan and self.scan_revision==self.clean_scan.revision then
+            self.scan_done=true
+            for book in pairs(self.clean_scan.in_range) do self.in_range[book]=true end
         end
     end
     if not self.pending and not self.scan_done then
@@ -594,10 +607,21 @@ function Sync:step(manual)
     end
     if self.pending then
         local rows=self.pending
+        local needs_plan=false
+        for _,row in ipairs(rows) do
+            self.state.meta[row.book]=self.state.meta[row.book] or {title=row.title,authors=row.authors,md5=row.md5}
+            if self:included(row.book,row.start_time) then
+                self.in_range[row.book]=true
+                local previous=row.source_key and self.state.ack_sources[row.source_key]
+                if not self.state.acks[row.key] or row.identity_error or (previous and previous~=row.key) then
+                    needs_plan=true
+                end
+            end
+        end
+        if not needs_plan then self.pending=nil;return true end
         local covered=H.covered(rows,self.state.excluded,self.state.history_start)
         for _,row in ipairs(rows) do
             local included=self:included(row.book,row.start_time)
-            if included then self.in_range[row.book]=true end
             if included and row.identity_error then row.context=true;self.state.errors[row.book]=row.identity_error end
             if included and row.source_key and self.state.ack_sources[row.source_key] and self.state.ack_sources[row.source_key]~=row.key then
                 local container=covered[row.key]
@@ -606,10 +630,9 @@ function Sync:step(manual)
                     self.state.errors[row.book]="Already uploaded native row changed; not exporting it again automatically."
                 end
             end
-            local meta=self.state.meta[row.book] or {title=row.title,authors=row.authors,md5=row.md5}
-            self.state.meta[row.book]=meta
             if included and not row.context and not self.state.acks[row.key] and not self.held[row.book] then
-                local linked=self:link(row.book,meta)
+                if not self.state.maps[row.book] and not self.library_done then return self:fetchLibraryPage() end
+                local linked=self:link(row.book,self.state.meta[row.book])
                 if linked==nil then return true end
                 if not linked then self.held[row.book]=true end
             end
@@ -637,6 +660,7 @@ function Sync:step(manual)
     end
     for _,event in ipairs(self.state.completions) do
         if self:completionIncluded(event) and not event.done and not event.wait_for_close and not blocked[event.book] and not self.held[event.book] and not self.state.errors[event.book] then
+            if not self.library_done then return self:fetchLibraryPage() end
             if not self.state.maps[event.book] then
                 local linked=self:link(event.book,self.state.meta[event.book] or {})
                 if linked==nil then return true end
@@ -644,6 +668,10 @@ function Sync:step(manual)
             end
             self:completion(event);return true
         end
+    end
+    if self.scan_revision and not next(self.state.errors) and not next(self.state.creates)
+        and #self.state.manifests==0 and self.source:revision()==self.scan_revision then
+        self.clean_scan={revision=self.scan_revision,in_range=self.in_range}
     end
     self.check_complete,self.checked_at=true,os.time()
     return false

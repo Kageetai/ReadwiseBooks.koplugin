@@ -3,7 +3,7 @@ return {
     name = "readwisebooks",
     fullname = _("Readwise Books"),
     description = _("Sync KOReader reading statistics and completion to Readwise Books. Includes native historical reading; upload manually or enable automatic uploads."),
-    version = "0.2.20",
+    version = "0.2.21",
     author = "Gummy",
     url = "https://github.com/Kageetai/ReadwiseBooks.koplugin",
     license = "GPL-3.0-or-later",
