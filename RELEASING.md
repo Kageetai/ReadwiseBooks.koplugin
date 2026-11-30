@@ -1,17 +1,14 @@
-# Release preparation
+# Release checklist
 
-The repository remains private. These instructions prepare a later public release;
-they do not authorize changing visibility, publishing a release, or submitting to
-plugin catalogs.
+Follow [Creating a release](README.md#creating-a-release) to tag the version,
+build the draft, and publish the tested ZIP.
 
-## Prepared repository metadata
+## Repository metadata
 
 - Description: Sync KOReader reading statistics and finished-book dates to Readwise Books.
 - Topics: `koreader-plugin`, `koreader`, `readwise`, `reading-statistics`.
 - License: `GPL-3.0-or-later`.
 - Plugin directory: `ReadwiseBooks.koplugin`.
-
-Apply the description and topics when publishing is separately authorized.
 
 ## Validate a release candidate
 
@@ -21,17 +18,13 @@ Apply the description and topics when publishing is separately authorized.
    profile timezone/date attribution, manual sync, restart/reconciliation,
    suspend/resume, and an upgrade preserving settings. Check a timezone other than
    Europe/Berlin. Do not claim Kobo/Kindle compatibility without device checks.
-4. Keep `_meta.lua`, the main.lua version text, the default ZIP filename, README,
-   and CHANGELOG aligned. Include LICENSE in every distributed ZIP.
+4. Check that the draft tag and changelog match the version in `_meta.lua`.
+   Verify that the attached ZIP contains LICENSE.
 
-## Later, with explicit publication approval
+## After publishing
 
-1. Review the repository and its history for material unsuitable for public access.
-2. Make the repository public and apply the metadata above.
-3. Follow [Creating a release](README.md#creating-a-release) to build the draft
-   and publish the tested ZIP.
-4. Replace the README's preparation notice with release-download instructions.
-5. After Storefront's next catalog rebuild, refresh its catalog and verify search,
+1. Verify the download from the README's latest release link while signed out.
+2. After Storefront's next catalog rebuild, refresh its catalog and verify search,
    installation, and upgrading. Verify App Store separately.
 
 Storefront discovers repositories by the `koreader-plugin` topic or `.koplugin`

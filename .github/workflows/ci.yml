@@ -71,19 +71,22 @@ jobs:
           persist-credentials: false
       - name: Build release ZIP and notes
         run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a release tag in vMAJOR.MINOR.PATCH format." >&2
+            exit 1
+          fi
+          archive=$(python3 scripts/package.py)
+          if [[ "${archive##*/}" != "ReadwiseBooks-${GITHUB_REF_NAME#v}.zip" ]]; then
+            echo "$GITHUB_REF_NAME does not match the version in _meta.lua." >&2
+            exit 1
+          fi
           python3 - <<'PY'
           import os
           import re
           from pathlib import Path
 
           tag = os.environ["GITHUB_REF_NAME"]
-          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
-              raise SystemExit("Expected a release tag in vMAJOR.MINOR.PATCH format.")
           version = tag[1:]
-          metadata = Path("_meta.lua").read_text(encoding="utf-8")
-          match = re.search(r'^\s*version\s*=\s*"([^"]+)"', metadata, re.MULTILINE)
-          if not match or match[1] != version:
-              raise SystemExit(f"{tag} does not match the version in _meta.lua.")
           changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
           sections = re.split(r"^## ", changelog, flags=re.MULTILINE)
           for section in sections[1:]:
@@ -94,7 +97,6 @@ jobs:
           else:
               raise SystemExit(f"Missing changelog notes for {tag}.")
           PY
-          python3 scripts/package.py "dist/ReadwiseBooks-${GITHUB_REF_NAME#v}.zip"
       - name: Upload draft to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}

@@ -6,7 +6,7 @@ manual uploads, optional automatic uploads, and book matching by ISBN or metadat
 Automatic uploads are **off by default**. No reading sessions are posted to your
 public feed.
 
-Version **0.2.20**. This is a community plugin, unaffiliated with Readwise or KOReader.
+This is a community plugin, unaffiliated with Readwise or KOReader.
 See the [changelog](https://github.com/Kageetai/ReadwiseBooks.koplugin/blob/master/CHANGELOG.md)
 for version history.
 
@@ -26,15 +26,9 @@ not establish compatibility. The Books API is experimental and may change.
 
 ## Install or upgrade
 
-Release preparation is in progress; no public release is available yet. Build a
-ZIP from this checkout:
-
-```sh
-python3 scripts/package.py
-```
-
-1. Close KOReader.
-2. Extract `dist/ReadwiseBooks-0.2.20.zip` into KOReader's `plugins/` folder.
+1. Download the `ReadwiseBooks-X.Y.Z.zip` asset from the
+   [latest GitHub release](https://github.com/Kageetai/ReadwiseBooks.koplugin/releases/latest).
+2. Close KOReader and extract the ZIP into KOReader's `plugins/` folder.
 3. Confirm the result is `plugins/ReadwiseBooks.koplugin/main.lua`, with no extra
    nested directory, then restart KOReader.
 
@@ -55,12 +49,11 @@ previously uploaded history eligible for import again.
 
 ## Creating a release
 
-1. Update the version in `_meta.lua`, both version strings in `main.lua`, this
-   README, and the default ZIP filename in `scripts/package.py`. Add a nonempty
-   `## Changes in X.Y.Z` section to `CHANGELOG.md` and merge the changes into
-   `master`.
-2. From the updated `master`, create and push a tag matching that version. For
-   example, for version 0.2.21:
+1. Update the version in `_meta.lua`. The plugin display and ZIP filename use
+   this version. Add a nonempty `## Changes in X.Y.Z` section to `CHANGELOG.md`
+   and merge the changes into `master`.
+2. From the updated `master`, create and push a tag matching that version with
+   a lowercase `v` prefix. For example, for version 0.2.21:
 
    ```sh
    git tag -a v0.2.21 -m "Readwise Books 0.2.21"
@@ -76,7 +69,7 @@ previously uploaded history eligible for import again.
 
 If CI fails, check whether a draft already exists before rerunning. If the
 draft exists with a missing ZIP, attach the ZIP built from the same tag before
-publishing. Public downloads require a public repository.
+publishing. After publishing, check the release download while signed out.
 
 ## First sync
 
@@ -213,7 +206,7 @@ Use Sync history to choose dates and Exclude books to skip titles.
 - Compare displayed progress in Readwise; API field support alone does not prove it.
 
 Report errors through [GitHub issues](https://github.com/Kageetai/ReadwiseBooks.koplugin/issues)
-when the repository is public. Include your KOReader version, device model, and
+and include your KOReader version, device model, and
 Sync status error. Do not share your token or settings file. Host tests cannot
 establish device lifecycle or live API behavior.
 
@@ -225,7 +218,7 @@ or (at your option) any later version (**GPL-3.0-or-later**). See [LICENSE](LICE
 ## Development
 
 GitHub Actions runs `CI / Tests and validation` on pull requests, pushes to
-`main`/`master`, and manual runs. It checks Lua/Python syntax, all Lua tests
+`main`/`master`, version tags, and manual runs. It checks Lua/Python syntax, all Lua tests
 (including real SQLite fixtures), ZIP contents and integrity, and whitespace.
 The tests use fixtures and real host subprocess/pipe checks, with no Readwise token
 or device required. The workflow
@@ -239,7 +232,8 @@ python3 scripts/package.py
 ```
 
 Packaging uses only Python 3's standard library. An optional first argument
-selects the output path; the default is `dist/ReadwiseBooks-0.2.20.zip`.
+selects the output path. By default, the script reads the version from
+`_meta.lua` and writes `dist/ReadwiseBooks-X.Y.Z.zip`.
 
 Lua tests need KOReader's LuaJSON library and LPeg. Host verification uses LuaJSON
 commit `6ecaf9bea8b121a9ffca5a470a2080298557b55d` and LPeg 1.1.0 outside the repo.
