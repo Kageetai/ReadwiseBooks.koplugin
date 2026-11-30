@@ -403,11 +403,10 @@ return function(test, equal)
             equal(updates,enabled and 1 or 0)
         end
     end)
-    test("disabled reading status preserves finished safeguards and explicit completion updates",function()
+    test("disabled reading status allows sessions and preserves explicit completion updates",function()
         local e,drain,created,calls=fixture({row(1)},{},{enabled=true,maps={a=8},auto_reading_status=false})
-        e:reading("a",900);drain();equal(#created,0)
-        assert(e.state.errors.a:find("reread",1,true))
-        e:reread("a",900);e:complete("a",2000);drain()
+        e:reading("a",900);e:reread("a",950);drain();equal(#created,1)
+        e:complete("a",2000);drain()
         equal(#created,1)
         local finished=0
         for _,call in ipairs(calls) do
@@ -817,14 +816,45 @@ return function(test, equal)
         e.state.meta.a={title="Title",authors="Author",isbn="0141439549"}
         drain();equal(e.state.maps.a,9)
     end)
-    test("new reading after local completion requires an explicit reread boundary",function()
+    test("the final page tail uploads once after completion without reopening the book",function()
+        local final_page=row(1,1000,17)
+        local e,drain,created,calls=fixture({final_page})
+        e:reading("a",900);e:complete("a",1004)
+        drain()
+        equal(#created,2)
+        equal(created[1].ended_at,os.date("!%Y-%m-%dT%H:%M:%SZ",1004))
+        equal(created[2].started_at,created[1].ended_at)
+        assert(e.state.completions[1].done and e.state.acks.row1)
+        equal(#e:status().held,0)
+        drain()
+        equal(#created,2)
+        for _,call in ipairs(calls) do
+            if call.method=="PATCH" then equal(call.body.items[1].status,"finished") end
+        end
+    end)
+    test("finished books sync sessions once and reopen only for an explicit reread",function()
         local rows={row(1)}
-        local e,drain,created=fixture(rows)
-        e:reading("a",900);e:complete("a",1500);drain()
+        local e,drain,created,calls=fixture(rows)
+        local function readingUpdates()
+            local count=0
+            for _,call in ipairs(calls) do
+                if call.method=="PATCH" and call.body.items[1].status=="currently_reading" then count=count+1 end
+            end
+            return count
+        end
+        e:reading("a",900);drain()
+        equal(#created,1);equal(readingUpdates(),0)
+        e:complete("a",1500)
         rows[#rows+1]=row(2,1600)
-        drain();equal(#created,1)
-        assert(e.state.errors.a:find("reread"))
-        e:reread("a",1550);drain();equal(#created,2)
+        drain();drain()
+        equal(#created,2);equal(readingUpdates(),0)
+        assert(e.state.completions[1].done)
+        equal(#e:status().held,0)
+        e:reread("a",1700);drain()
+        equal(readingUpdates(),0)
+        rows[#rows+1]=row(3,1800)
+        drain();drain()
+        equal(#created,3);equal(readingUpdates(),1)
     end)
     test("close-flushed rows behind an active cursor upload before completion",function()
         local rows={row(1,1000),row(3,3000)}

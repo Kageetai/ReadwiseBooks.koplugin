@@ -112,7 +112,6 @@ local function friendlyIssue(err)
         {"Uncertain book creation","The new book wasn't confirmed. Use Retry failed items to check safely."},
         {"Uncertain or overlapping","An upload wasn't confirmed or may already exist. Use Retry failed items to check safely."},
         {"outcome is uncertain","An upload wasn't confirmed. Use Retry failed items to check safely."},
-        {"reread","Marked finished. Choose Start reread if you're reading it again."},
         {"in the future","Reading dates are in the future. Check the device clock, then retry."},
         {"deleted or changed","Reading history changed. This reading is kept for review."},
         {"native row changed","Reading history changed. This reading is kept for review."},
@@ -436,17 +435,11 @@ function Sync:preparePart(manifest,part)
     end
     local reads=self.state.readthroughs[part.book] or {}
     local read=reads[#reads]
-    if read and read.completed and part.start>=read.completed then
-        self.state.errors[part.book]="New reading after completion needs Start reread; source retained."
-        self.held[part]=true;return
-    end
     if read and not read.completed and part.start>=read.start and not part.reading_applied
         and (book.status~="currently_reading" or not value(book.started_reading_at)) then
-        if book.status=="finished" and not read.explicit then
-            self.state.errors[part.book]="Finished book: use Start reread before uploading new reading."
-            self.held[part]=true;return
+        if self.state.auto_reading_status==false or (book.status=="finished" and not read.explicit) then
+            return payload,sessions
         end
-        if self.state.auto_reading_status==false then return payload,sessions end
         local update={id=id,status="currently_reading"}
         if not value(book.started_reading_at) then update.started_reading_at=utc(read.start) end
         local result,update_error=self:call("PATCH","/books",{items={update}})

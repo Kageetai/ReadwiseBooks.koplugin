@@ -28,8 +28,8 @@ Apply the description and topics when publishing is separately authorized.
 
 1. Review the repository and its history for material unsuitable for public access.
 2. Make the repository public and apply the metadata above.
-3. Publish a stable GitHub Release tagged `v0.2.19`, with
-   `dist/readwisebook-0.2.19.zip` attached. A committed ZIP or CI build alone is
+3. Publish a stable GitHub Release tagged `v0.2.20`, with
+   `dist/readwisebook-0.2.20.zip` attached. A committed ZIP or CI build alone is
    not a GitHub Release. Use the matching CHANGELOG entry as release notes.
 4. Replace the README's preparation notice with release-download instructions.
 5. After Storefront's next catalog rebuild, refresh its catalog and verify search,

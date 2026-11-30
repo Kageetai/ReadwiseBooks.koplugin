@@ -6,7 +6,7 @@ manual uploads, optional automatic uploads, and book matching by ISBN or metadat
 Automatic uploads are **off by default**. No reading sessions are posted to your
 public feed.
 
-Version **0.2.19**. This is a community plugin, unaffiliated with Readwise or KOReader.
+Version **0.2.20**. This is a community plugin, unaffiliated with Readwise or KOReader.
 See the [changelog](https://github.com/Kageetai/readwisebook.koplugin/blob/master/CHANGELOG.md)
 for version history.
 
@@ -34,7 +34,7 @@ python3 scripts/package.py
 ```
 
 1. Close KOReader.
-2. Extract `dist/readwisebook-0.2.19.zip` into KOReader's `plugins/` folder.
+2. Extract `dist/readwisebook-0.2.20.zip` into KOReader's `plugins/` folder.
 3. Confirm the result is `plugins/readwisebook.koplugin/main.lua`, with no extra
    nested directory, then restart KOReader.
 
@@ -95,11 +95,12 @@ idle delay. Manual sync and closing do not need that threshold.
 Mark a book finished using KOReader's normal status controls. The plugin records
 the occurrence time immediately, then waits for document close to let native
 statistics finalize the active page. Earlier reading uploads before completion.
-An existing finished remote book is not downgraded by importing old sessions.
+Recorded sessions can sync while a book stays on Readwise's Finished shelf.
 
 For an intentional reread, open the book and choose **Start reread** before new
 reading. This saves a local read-through boundary. New recorded reading can then
-move the remote shelf to currently reading. Existing book-level dates are
+move the remote shelf to Currently reading when **Mark new books as reading**
+is enabled. Existing book-level dates are
 preserved until a new explicit completion supplies its occurrence date; local
 boundaries retain prior read-throughs. This does not provide native Readwise
 reread counts. If KOReader freezes finished-book statistics, mark the book as
@@ -207,7 +208,7 @@ python3 scripts/package.py
 ```
 
 Packaging uses only Python 3's standard library. An optional first argument
-selects the output path; the default is `dist/readwisebook-0.2.19.zip`.
+selects the output path; the default is `dist/readwisebook-0.2.20.zip`.
 
 Lua tests need KOReader's LuaJSON library and LPeg. Host verification uses LuaJSON
 commit `6ecaf9bea8b121a9ffca5a470a2080298557b55d` and LPeg 1.1.0 outside the repo.

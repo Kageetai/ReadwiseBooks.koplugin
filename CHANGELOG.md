@@ -1,5 +1,12 @@
 # Changelog
 
+## Changes in 0.2.20
+
+- Sync reading sessions for finished books while keeping them on Readwise’s
+  Finished shelf. Start reread opts into moving a book to Currently reading
+  when new reading syncs and reading shelf updates are enabled.
+- Keep existing duplicate and overlap checks for session uploads.
+
 ## Changes in 0.2.19
 
 - New sessions report KOReader's detected device model when available. Vendor and
