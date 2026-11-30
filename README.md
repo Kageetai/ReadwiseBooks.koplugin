@@ -147,7 +147,8 @@ only to reconcile or explicitly retry the original upload. Confirmed uploads are
 not rewritten or resent by this upgrade.
 
 Durations come from persisted raw `page_stat_data`, including KOReader's idle
-caps. The plugin never writes the statistics database. Session boundaries and
+caps. The plugin opens the statistics database read-only. It reuses a completed
+history scan while SQLite reports the database has stayed unchanged. Session boundaries and
 page fractions are reconstructed estimates, not exact original reader positions.
 Native unflushed activity can be lost on a crash, as with KOReader itself.
 Exact duplicate rows and contained same-page spans count once. Page-zero reading counts as time with zero

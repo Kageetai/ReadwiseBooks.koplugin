@@ -1,5 +1,15 @@
 # Changelog
 
+## Changes in 0.2.21
+
+- Skip unchanged settings saves on suspend and close. Suspend no longer
+  requests Wi-Fi, and local sync steps skip live connectivity checks.
+- Skip the library download when caught up. Reuse a completed history scan
+  while the read-only statistics database is unchanged, and skip overlap
+  planning for batches of unchanged, acknowledged rows.
+- Poll less often while waiting for Readwise responses. Cancellation,
+  timeouts, and safeguards against duplicate uploads still apply.
+
 ## Changes in 0.2.20
 
 - Sync reading sessions for finished books while keeping them on Readwise’s

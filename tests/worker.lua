@@ -11,6 +11,7 @@ return function(test,equal)
     ]]
     local C=ffi.C
     local queued,children,start_delay={},{},0
+    local scheduled_delay
     local native={}
     -- Exercise real fork/pipe I/O without needing KOReader's host drivers.
     function native.runInSubProcess(task,with_pipe)
@@ -45,7 +46,7 @@ return function(test,equal)
     local old_native,old_ui=package.loaded["ffi/util"],package.loaded["ui/uimanager"]
     package.loaded["ffi/util"]=native
     package.loaded["ui/uimanager"]={
-        scheduleIn=function(_,_,fn) queued[#queued+1]=fn end,
+        scheduleIn=function(_,delay,fn) scheduled_delay=delay;queued[#queued+1]=fn end,
         nextTick=function(_,fn) queued[#queued+1]=fn end,
         unschedule=function(_,fn) for i=#queued,1,-1 do if queued[i]==fn then table.remove(queued,i) end end end,
     }
@@ -139,6 +140,10 @@ return function(test,equal)
         worker:run(function() C.usleep(500000);return true end,function(result,message)
             equal(result,nil);assert(message:find("timed out",1,true));finished=true
         end)
+        equal(scheduled_delay,.25)
+        tick()
+        equal(scheduled_delay,.25)
+        equal(finished,false)
         local time=os.time
         os.time=function() return time()+21 end
         tick()

@@ -558,18 +558,35 @@ return function(test, equal)
         for _, c in ipairs(calls) do assert(c.method~="PATCH") end
         drain(); equal(#created,2)
     end)
-    test("checking acknowledged history does not rewrite saved sync state",function()
+    test("checking acknowledged history skips overlap planning, requests and settings writes",function()
         local rows={row(1),row(2,1100)}
         local e,drain,created,calls=fixture(rows)
         drain()
         local saves=0
         e.persist=function() saves=saves+1 end
         local requests=#calls
-        drain()
+        local covered,plan=H.covered,H.plan
+        local function unexpectedPlanning() error("acknowledged rows reached overlap planning") end
+        H.covered,H.plan=unexpectedPlanning,unexpectedPlanning
+        local ok,err=pcall(drain)
+        H.covered,H.plan=covered,plan
+        assert(ok,err)
         equal(saves,0)
         equal(#created,2)
-        equal(#calls,requests+1) -- Only the library check, with no upload or shelf change.
+        equal(#calls,requests)
         assert(e.check_complete and e.state.acks.row1 and e.state.acks.row2)
+        assert(e.in_range.a)
+    end)
+    test("pending reading checks every library page before matching a book",function()
+        local _,drain,created,calls=fixture({row(1)},{request=function(method,path)
+            if method=="GET" and path=="/books?limit=500" then
+                return true,{results={},next="/books?cursor=next"}
+            end
+        end})
+        drain()
+        equal(#created,1)
+        equal(calls[2].path,"/books?cursor=next")
+        for _,call in ipairs(calls) do assert(call.method~="POST" or call.path=="/sessions") end
     end)
     test("paused sync sends nothing and resumes old and late-flushed rows", function()
         local rows={row(1)}

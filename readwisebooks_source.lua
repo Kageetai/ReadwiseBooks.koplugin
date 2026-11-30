@@ -10,6 +10,31 @@ function Source.new(path, open, hash, book_keys)
         hash = hash or require("ffi/sha2").md5, book_keys=book_keys }, Source)
 end
 
+function Source:revision()
+    local stmt
+    local ok, revision = pcall(function()
+        local attrs = assert(require("libs/libkoreader-lfs").attributes(self.path))
+        local identity = tostring(assert(attrs.dev)) .. ":" .. tostring(assert(attrs.ino))
+        if self.revision_identity ~= identity then
+            if self.revision_conn then self.revision_conn:close() end
+            self.revision_conn, self.revision_identity = nil, nil
+        end
+        if not self.revision_conn then
+            self.revision_conn = self.open(self.path, "ro")
+            self.revision_identity = identity
+            self.revision_generation = (self.revision_generation or 0) + 1
+        end
+        -- SQLite data versions can only be compared on the same connection.
+        stmt = self.revision_conn:prepare("PRAGMA data_version")
+        local version = assert(tonumber(stmt:step()[1]))
+        return table.concat({self.revision_generation, version, attrs.modification or 0, attrs.change or 0, attrs.size or 0}, ":")
+    end)
+    if stmt then stmt:close() end
+    if ok then return revision end
+    if self.revision_conn then self.revision_conn:close() end
+    self.revision_conn, self.revision_identity = nil, nil
+end
+
 function Source:query(sql)
     local conn
     local ok, rows = pcall(function()

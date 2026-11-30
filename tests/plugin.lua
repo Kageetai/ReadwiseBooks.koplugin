@@ -2,6 +2,7 @@ return function(test, equal)
     local shown, scheduled, values, network_calls = {}, {}, { token = "old-token", enabled = false, acknowledgments = { row = 42 } }, 0
     local saved, probe_token, probe_error,durable = {}, nil, false
     local online, api_calls,deferred_online = true, 0
+    local online_checks=0
     local save_error,primary_missing=false,false
     local job,in_worker,request_handler
     local native_books,native_books_error={},nil
@@ -32,7 +33,15 @@ return function(test, equal)
             if values.sync then durable=require("json").decode(require("json").encode(values.sync)) end
         end,
     }
+    local function tableEquals(a,b)
+        if a==b then return true end
+        if type(a)~="table" or type(b)~="table" then return false end
+        for key,value in pairs(a) do if not tableEquals(value,b[key]) then return false end end
+        for key in pairs(b) do if a[key]==nil then return false end end
+        return true
+    end
     local stubs = {
+        util = { tableEquals = tableEquals },
         datastorage = { getSettingsDir = function() return "settings" end },
         luasettings = { open = function(_, filename) equal(filename, "settings/readwisebooks.lua"); return settings end },
         readwisebooks_settings = {
@@ -60,7 +69,7 @@ return function(test, equal)
                 network_calls=network_calls+1
                 if deferred_online then deferred_online[#deferred_online+1]=fn else fn() end
             end,
-            isOnline = function() return online end,
+            isOnline = function() online_checks=online_checks+1;return online end,
         },
         ["ui/widget/booklist"] = { setBookInfoCacheProperty = function() end },
         device = {model="Test Reader",screen={getWidth=function() return 720 end,getHeight=function() return 1280 end}},
@@ -118,6 +127,29 @@ return function(test, equal)
         equal(plugin:ensureEngine().device.model,"Test Reader")
         equal(network_calls,0)
     end)
+    test("sync startup flush skips placeholders and still writes finished pages",function()
+        local writes=0
+        local page={1000,0}
+        plugin.ui.statistics={settings={is_enabled=true},page_stat={{page}},
+            insertDB=function() writes=writes+1 end}
+        plugin:flushStatistics(true)
+        equal(writes,0)
+        page[2]=20
+        plugin:flushStatistics(true)
+        equal(writes,1)
+        plugin.ui.statistics=nil
+    end)
+    test("suspend does not request connectivity in either upload mode",function()
+        local before=network_calls
+        online=false
+        for _,enabled in ipairs{false,true} do
+            plugin.state.enabled=enabled
+            plugin:onSuspend()
+            equal(network_calls,before)
+            plugin:onResume()
+        end
+        plugin.state.enabled,online=false,true
+    end)
     test("book choices identify owned ebooks, catalog copies, shelves and IDs",function()
         local ensure,startSync=plugin.ensureEngine,plugin.startSync
         local selected,restarted
@@ -168,6 +200,28 @@ return function(test, equal)
         plugin:onSaveSettings()
         assert(plugin.sync_error:find("could not be saved",1,true))
         primary_missing=false;plugin.sync_error=nil
+        plugin:persistSync()
+    end)
+    test("unchanged suspend and close skip the settings write",function()
+        local revision=durable.revision
+        plugin:onSuspend()
+        plugin:onResume()
+        plugin:onSaveSettings()
+        plugin:onCloseDocument()
+        scheduled[#scheduled]()
+        equal(durable.revision,revision)
+        plugin.closed=nil
+    end)
+    test("close still persists release of a saved completion",function()
+        local event={book="closing-book",time=1000,wait_for_close=true}
+        plugin.state.completions[1]=event
+        plugin.book_key=event.book
+        plugin:persistSync()
+        assert(durable.completions[1].wait_for_close)
+        plugin:onCloseDocument()
+        scheduled[#scheduled]()
+        equal(durable.completions[1].wait_for_close,nil)
+        plugin.state.completions[1],plugin.book_key,plugin.closed=nil,nil,nil
         plugin:persistSync()
     end)
     test("connection probe is deferred until after progress is painted", function()
@@ -225,7 +279,9 @@ return function(test, equal)
         assert(not plugin.state.enabled)
         plugin:startSync(true)
         shown[#shown].buttons[4][1].callback() -- Explicitly choose entire history.
+        local checks=online_checks
         for _=1,10 do step();if job then finishRequest() end;if plugin:ensureEngine().check_complete then break end end
+        equal(online_checks,checks)
         equal(plugin.state.enabled,false)
         equal(job,nil)
         assert(shown[#shown].text:find("nothing is uploading",1,true))
@@ -292,6 +348,7 @@ return function(test, equal)
         plugin.ui.statistics.page_stat={}
         after_native_close()
         equal(plugin.state.readthroughs[key][1].start,1000)
+        equal(durable.readthroughs[key][1].start,1000)
     end)
     test("short visits do not invent reading; manual mode keeps finalized reading",function()
         for _,enabled in ipairs{true,false} do
@@ -351,10 +408,20 @@ return function(test, equal)
         plugin:showQueue()
         assert(not shown[#shown].text:find("^Caught up"),"reading accumulated during pause needs a fresh check")
     end)
+    local function startLibraryRequest()
+        local completions=plugin.state.completions
+        completions[#completions+1]={book="library-request-fixture",time=now}
+        plugin:startSync(true)
+        for _=1,10 do
+            step()
+            if job then break end
+        end
+        completions[#completions]=nil
+        assert(job)
+    end
     test("sync yields during HTTP and repeated triggers cannot overlap its request",function()
         plugin.state.enabled=true
-        plugin:startSync(true);step()
-        assert(job)
+        startLibraryRequest()
         local before=api_calls
         plugin:startSync(true);step();plugin:onNetworkConnected()
         equal(api_calls,before)
@@ -368,14 +435,12 @@ return function(test, equal)
         end
     end)
     test("pausing and suspending cancel background requests without late work",function()
-        plugin:startSync(true);step()
-        assert(job)
+        startLibraryRequest()
         plugin:toggleSync()
         equal(job,nil);equal(plugin.state.enabled,false)
         local before=api_calls
         plugin:drainStep();equal(api_calls,before)
-        plugin:toggleSync();plugin:startSync(true);step()
-        assert(job)
+        plugin:toggleSync();startLibraryRequest()
         plugin:onSuspend()
         equal(job,nil)
         plugin:drainStep();equal(api_calls,before)
@@ -433,7 +498,7 @@ return function(test, equal)
         assert(part.uncertain and engine.state.errors["cancelled-row"])
     end)
     test("disconnect cancels requests and suspend also cancels a paused connection test",function()
-        plugin:startSync(true);step();assert(job)
+        startLibraryRequest()
         plugin:onNetworkDisconnecting()
         equal(job,nil)
         plugin:toggleSync()
@@ -456,14 +521,14 @@ return function(test, equal)
     end)
     test("a failed manual check stops instead of scheduling a background retry",function()
         request_handler=function() return nil,"offline" end
-        plugin:startSync(true);step();assert(job);finishRequest()
+        startLibraryRequest();finishRequest()
         assert(shown[#shown].text:find("No uploads are running",1,true))
         local before,queued=api_calls,#scheduled
         plugin:onNetworkConnected();plugin:onResume();step()
         equal(api_calls,before);equal(#scheduled,queued);equal(job,nil)
     end)
     test("stopping a manual run keeps automatic uploads off",function()
-        plugin:startSync(true);step();assert(job)
+        startLibraryRequest()
         plugin:stopSync()
         equal(job,nil);equal(plugin.state.enabled,false)
         local before=api_calls
@@ -589,7 +654,7 @@ return function(test, equal)
         equal(#shown,before);equal(plugin.state.history_range,"all");equal(plugin.state.history_start,0)
     end)
     test("history menu changes stop current work, persist the cutoff and leave automatic uploads off",function()
-        plugin:startSync(true);step();assert(job)
+        startLibraryRequest()
         local future
         for _,item in ipairs(plugin:historyMenu()) do if item.text:find("Future only",1,true) then future=item end end
         assert(future);future.callback()
