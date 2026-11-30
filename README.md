@@ -53,6 +53,31 @@ Keep `settings/readwisebooks.lua` and its backup. These files contain your token
 preferences, book mappings, and upload acknowledgments. Deleting them can make
 previously uploaded history eligible for import again.
 
+## Creating a release
+
+1. Update the version in `_meta.lua`, both version strings in `main.lua`, this
+   README, and the default ZIP filename in `scripts/package.py`. Add a nonempty
+   `## Changes in X.Y.Z` section to `CHANGELOG.md` and merge the changes into
+   `master`.
+2. From the updated `master`, create and push a tag matching that version. For
+   example, for version 0.2.21:
+
+   ```sh
+   git tag -a v0.2.21 -m "Readwise Books 0.2.21"
+   git push origin v0.2.21
+   ```
+
+3. Check GitHub Actions for the tagged CI run. After tests pass, it checks the
+   metadata and changelog, then creates a draft under GitHub Releases with the
+   matching notes and `ReadwiseBooks-X.Y.Z.zip` attached.
+4. Download the attached ZIP and test a fresh installation and an upgrade that
+   preserves settings on a device. Review the notes, then publish the draft from
+   GitHub Releases.
+
+If CI fails, check whether a draft already exists before rerunning. If the
+draft exists with a missing ZIP, attach the ZIP built from the same tag before
+publishing. Public downloads require a public repository.
+
 ## First sync
 
 1. Open **Readwise Books** in KOReader's main menu.
