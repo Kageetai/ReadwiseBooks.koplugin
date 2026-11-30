@@ -97,6 +97,7 @@ return function(test, equal)
     }
     for name, value in pairs(stubs) do saved[name] = package.loaded[name]; package.loaded[name] = value end
     local plugin = dofile("main.lua")
+    plugin.version = "9.8.7" -- KOReader copies version from the plugin metadata.
     plugin.ui = { menu = { registerToMainMenu = function(_, registered) equal(registered, plugin) end } }
     test("startup registers menu without network traffic", function()
         plugin:init()
@@ -104,6 +105,14 @@ return function(test, equal)
         local menu = {}
         plugin:addToMainMenu(menu)
         assert(menu.readwisebooks)
+        for _, item in ipairs(menu.readwisebooks.sub_item_table) do
+            if item.text == "About this build" then
+                item.callback()
+                assert(shown[#shown].text:find("Readwise Books " .. plugin.version, 1, true))
+                return
+            end
+        end
+        error("Missing About this build menu item")
     end)
     test("sync receives KOReader's detected device model",function()
         equal(plugin:ensureEngine().device.model,"Test Reader")
@@ -170,7 +179,7 @@ return function(test, equal)
         equal(probe_token, "replacement-token")
         assert(shown[#shown].text:find("successful"))
         assert(not shown[#shown].text:find("MCP"))
-        assert(shown[#shown].text:find("0.2.20", 1, true))
+        assert(shown[#shown].text:find("Plugin: " .. plugin.version, 1, true))
         assert(shown[#shown].text:find("v2026.07.1", 1, true))
     end)
     test("unexpected probe exceptions do not expose credentials", function()
