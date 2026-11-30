@@ -2,7 +2,6 @@ local H = require("readwisebook_history")
 local JSON = require("json")
 local Sync = {}
 Sync.__index = Sync
-Sync.device = { model = "Palma 2", vendor = "ONYX", type = "Handset" }
 
 local function text(s)
     return type(s) == "string" and s:gsub("%z", ""):gsub("%s+", " "):match("^%s*(.-)%s*$"):lower() or ""
@@ -45,12 +44,14 @@ local function likelyMatch(meta,book)
 end
 local function utc(t) return os.date("!%Y-%m-%dT%H:%M:%SZ",t) end
 
-function Sync.new(state, source, request, persist)
+function Sync.new(state, source, request, persist, model)
     for _, key in ipairs{ "acks", "ack_sources", "maps", "creates", "meta", "manifests", "completions", "readthroughs", "errors", "excluded" } do state[key] = state[key] or {} end
     source.book_keys=H.bookKeys(state)
     source.excluded=state.excluded
     source.history_start=state.history_start or 0
-    local self = setmetatable({state=state,source=source,request=request,persist=persist},Sync)
+    local device
+    if type(model)=="string" and #model<=100 and model:find("%S") and not model:find("%c") then device={model=model} end
+    local self = setmetatable({state=state,source=source,request=request,persist=persist,device=device},Sync)
     self:begin()
     return self
 end
@@ -111,8 +112,7 @@ local function friendlyIssue(err)
         {"Uncertain book creation","The new book wasn't confirmed. Use Retry failed items to check safely."},
         {"Uncertain or overlapping","An upload wasn't confirmed or may already exist. Use Retry failed items to check safely."},
         {"outcome is uncertain","An upload wasn't confirmed. Use Retry failed items to check safely."},
-        {"reread","Marked finished. Choose Start reread if you're reading it again."},
-        {"in the future","Reading dates are in the future. Check the Palma's clock, then retry."},
+        {"in the future","Reading dates are in the future. Check the device clock, then retry."},
         {"deleted or changed","Reading history changed. This reading is kept for review."},
         {"native row changed","Reading history changed. This reading is kept for review."},
         {"missing or changed","Reading history changed. This reading is kept for review."},
@@ -357,7 +357,7 @@ local function sameSession(remote,payload)
     end
     local device=value(remote.device) or {}
     for _,key in ipairs{"model","type","vendor"} do
-        if value(device[key])~=payload.device[key] then return false end
+        if value(device[key])~=(payload.device or {})[key] then return false end
     end
     return true
 end
@@ -393,7 +393,15 @@ function Sync:preparePart(manifest,part)
     if not rows then part.error=err;self.held[part]=true;self.state.errors[part.book]=err;return end
     local id=self.state.maps[part.book]
     local payload
-    payload,err=H.payload(part,rows,id,"Europe/Berlin",Sync.device)
+    if not part.attribution_version then
+        -- Older uncertain writes must reconcile using the metadata they originally sent.
+        if part.uncertain then
+            part.device={model="Palma 2",vendor="ONYX",type="Handset"}
+            part.timezone="Europe/Berlin"
+        else part.device=self.device end
+        part.attribution_version=1
+    end
+    payload,err=H.payload(part,rows,id,part.timezone,part.device)
     if not payload then part.error=err;self.held[part]=true;self.state.errors[part.book]=err;return end
     if part.finish>os.time() then
         self.state.errors[part.book]="Native reading ends in the future; check the device clock. Source retained."
@@ -427,17 +435,11 @@ function Sync:preparePart(manifest,part)
     end
     local reads=self.state.readthroughs[part.book] or {}
     local read=reads[#reads]
-    if read and read.completed and part.start>=read.completed then
-        self.state.errors[part.book]="New reading after completion needs Start reread; source retained."
-        self.held[part]=true;return
-    end
     if read and not read.completed and part.start>=read.start and not part.reading_applied
         and (book.status~="currently_reading" or not value(book.started_reading_at)) then
-        if book.status=="finished" and not read.explicit then
-            self.state.errors[part.book]="Finished book: use Start reread before uploading new reading."
-            self.held[part]=true;return
+        if self.state.auto_reading_status==false or (book.status=="finished" and not read.explicit) then
+            return payload,sessions
         end
-        if self.state.auto_reading_status==false then return payload,sessions end
         local update={id=id,status="currently_reading"}
         if not value(book.started_reading_at) then update.started_reading_at=utc(read.start) end
         local result,update_error=self:call("PATCH","/books",{items={update}})

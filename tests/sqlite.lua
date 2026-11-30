@@ -175,7 +175,8 @@ return function(test,equal)
     test("same-timestamp groups spanning scans expose the containing row first",function()
         local edit=sql.open(file,"rw")
         for n=1,102 do
-            edit:prepare(string.format("INSERT INTO page_stat_data VALUES(1,100,4000,%d,1000)",n==102 and 20 or 4)):step()
+            local insert=edit:prepare(string.format("INSERT INTO page_stat_data VALUES(1,100,4000,%d,1000)",n==102 and 20 or 4))
+            insert:step();insert:close()
         end
         edit:close()
         local H=require("readwisebook_history")

@@ -88,7 +88,7 @@ function ReadwiseBooks:addToMainMenu(menu)
                 UIManager:show(InfoMessage:new{ text = self.last_report or _("Connection has not been tested in this KOReader session.") })
             end },
             { text = _("About this build"), callback = function()
-                UIManager:show(InfoMessage:new{ text = _("Readwise Books 0.2.18\n\nOne-way sync of native reading statistics and explicit completion. Sync now uploads non-excluded books within your chosen history range, even with Automatic uploads off. Finished dates stay saved locally. Reconstructed fractions are estimates.\n\nHistory source: Palma 2, Europe/Berlin (confirmed). Keep the device timezone consistent. No public feed posts.") })
+                UIManager:show(InfoMessage:new{ text = _("Readwise Books 0.2.20\n\nOne-way sync of native reading statistics and explicit completion. Sync now uploads non-excluded books within your chosen history range, even with Automatic uploads off. Finished dates stay saved locally. Reconstructed fractions are estimates.\n\nSessions use the detected device model and your Readwise profile timezone. Check your device clock and profile timezone before importing history. No public feed posts.") })
             end },
         },
     }
@@ -156,7 +156,7 @@ function ReadwiseBooks:testConnection()
                     report = _("Connection test successful.\nAuthentication and Readwise Books library access passed.")
                 end
                 self.last_report = report .. "\nKOReader: " .. Version:getShortVersion()
-                    .. _("\nPlugin: 0.2.18")
+                    .. _("\nPlugin: 0.2.20")
                 UIManager:show(InfoMessage:new{ text = self.last_report })
             end)
         end)
@@ -198,7 +198,7 @@ function ReadwiseBooks:ensureEngine()
             function(method,path,body)
                 return shared.owner:backgroundRequest(method,path,body)
             end,
-            function() shared.owner:persistSync() end)
+            function() shared.owner:persistSync() end,require("device").model)
     end
     local stats=self.ui.statistics
     local options=stats and stats.settings or (G_reader_settings and G_reader_settings:readSetting("statistics",{})) or {}

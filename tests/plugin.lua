@@ -63,7 +63,7 @@ return function(test, equal)
             isOnline = function() return online end,
         },
         ["ui/widget/booklist"] = { setBookInfoCacheProperty = function() end },
-        device = {screen={getWidth=function() return 720 end,getHeight=function() return 1280 end}},
+        device = {model="Test Reader",screen={getWidth=function() return 720 end,getHeight=function() return 1280 end}},
         readwisebook_source = { new = function()
             return { scan=function() return {},nil,nil,true end,load=function() return {} end,
                 listBooks=listNativeBooks }
@@ -104,6 +104,10 @@ return function(test, equal)
         local menu = {}
         plugin:addToMainMenu(menu)
         assert(menu.readwisebook)
+    end)
+    test("sync receives KOReader's detected device model",function()
+        equal(plugin:ensureEngine().device.model,"Test Reader")
+        equal(network_calls,0)
     end)
     test("book choices identify owned ebooks, catalog copies, shelves and IDs",function()
         local ensure,startSync=plugin.ensureEngine,plugin.startSync
@@ -166,7 +170,7 @@ return function(test, equal)
         equal(probe_token, "replacement-token")
         assert(shown[#shown].text:find("successful"))
         assert(not shown[#shown].text:find("MCP"))
-        assert(shown[#shown].text:find("0.2.18", 1, true))
+        assert(shown[#shown].text:find("0.2.20", 1, true))
         assert(shown[#shown].text:find("v2026.07.1", 1, true))
     end)
     test("unexpected probe exceptions do not expose credentials", function()

@@ -24,6 +24,7 @@ class PackageTest(unittest.TestCase):
                     "readwisebook.koplugin/readwisebook_worker.lua",
                     "readwisebook.koplugin/readwisebook_settings.lua",
                     "readwisebook.koplugin/README.md",
+                    "readwisebook.koplugin/LICENSE",
                 })
                 self.assertIsNone(archive.testzip())
                 for name in archive.namelist():
