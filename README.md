@@ -7,7 +7,7 @@ Automatic uploads are **off by default**. No reading sessions are posted to your
 public feed.
 
 This is a community plugin, unaffiliated with Readwise or KOReader.
-See the [changelog](https://github.com/Kageetai/ReadwiseBooks.koplugin/blob/master/CHANGELOG.md)
+See the [changelog](https://github.com/Kageetai/readwisebooks.koplugin/blob/master/CHANGELOG.md)
 for version history.
 
 ## Requirements and compatibility
@@ -26,15 +26,22 @@ not establish compatibility. The Books API is experimental and may change.
 
 ## Install or upgrade
 
-1. Download the `ReadwiseBooks-X.Y.Z.zip` asset from the
-   [latest GitHub release](https://github.com/Kageetai/ReadwiseBooks.koplugin/releases/latest).
-2. Close KOReader and extract the ZIP into KOReader's `plugins/` folder.
-3. Confirm the result is `plugins/ReadwiseBooks.koplugin/main.lua`, with no extra
-   nested directory, then restart KOReader.
+1. Download the `readwisebooks-X.Y.Z.zip` asset from the
+   [latest GitHub release](https://github.com/Kageetai/readwisebooks.koplugin/releases/latest).
+   Earlier releases use the asset name `ReadwiseBooks-X.Y.Z.zip`.
+2. Close KOReader. If upgrading, follow the notes below before extracting.
+3. Extract the ZIP into KOReader's `plugins/` folder. If the ZIP contains a
+   `ReadwiseBooks.koplugin` folder, rename it to `readwisebooks.koplugin`. On a
+   case-insensitive filesystem, use an intermediate name for the case change.
+4. Confirm the result is `plugins/readwisebooks.koplugin/main.lua`, then restart
+   KOReader.
 
 On Android, the plugin directory is commonly `/sdcard/koreader/plugins/`; use your
 actual KOReader directory. The ZIP contains the complete runtime plugin and its
 license. Tests and desktop dependencies do not belong on the device.
+
+**Upgrading from `ReadwiseBooks.koplugin`:** Move the old folder out of
+`plugins/` before extracting. Keep `settings/readwisebooks.lua` and its backup.
 
 **Upgrading from `readwisebook.koplugin`:** With KOReader closed, move the old
 plugin folder out of `plugins/`. Before starting the renamed plugin, copy
@@ -62,7 +69,7 @@ previously uploaded history eligible for import again.
 
 3. Check GitHub Actions for the tagged CI run. After tests pass, it checks the
    metadata and changelog, then creates a draft under GitHub Releases with the
-   matching notes and `ReadwiseBooks-X.Y.Z.zip` attached.
+   matching notes and `readwisebooks-X.Y.Z.zip` attached.
 4. Download the attached ZIP and test a fresh installation and an upgrade that
    preserves settings on a device. Review the notes, then publish the draft from
    GitHub Releases.
@@ -206,7 +213,7 @@ Use Sync history to choose dates and Exclude books to skip titles.
 - Test Start reread separately from merely opening a completed book.
 - Compare displayed progress in Readwise; API field support alone does not prove it.
 
-Report errors through [GitHub issues](https://github.com/Kageetai/ReadwiseBooks.koplugin/issues)
+Report errors through [GitHub issues](https://github.com/Kageetai/readwisebooks.koplugin/issues)
 and include your KOReader version, device model, and
 Sync status error. Do not share your token or settings file. Host tests cannot
 establish device lifecycle or live API behavior.
@@ -234,7 +241,7 @@ python3 scripts/package.py
 
 Packaging uses only Python 3's standard library. An optional first argument
 selects the output path. By default, the script reads the version from
-`_meta.lua` and writes `dist/ReadwiseBooks-X.Y.Z.zip`.
+`_meta.lua` and writes `dist/readwisebooks-X.Y.Z.zip`.
 
 Lua tests need KOReader's LuaJSON library and LPeg. Host verification uses LuaJSON
 commit `6ecaf9bea8b121a9ffca5a470a2080298557b55d` and LPeg 1.1.0 outside the repo.

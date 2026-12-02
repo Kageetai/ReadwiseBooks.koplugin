@@ -10,7 +10,7 @@ Use a personal Readwise access token, following Endle/readwisereader: enter it i
 
 ## Approach
 
-Use a standalone `ReadwiseBooks.koplugin` Lua plugin with KOReader's existing HTTP, JSON, settings, network, and statistics facilities. Connect directly to the documented Readwise Books REST API at `https://readwise.io/books/api/v1/`. No MCP, Node.js installation, or desktop relay is needed on the device.
+Use a standalone `readwisebooks.koplugin` Lua plugin with KOReader's existing HTTP, JSON, settings, network, and statistics facilities. Connect directly to the documented Readwise Books REST API at `https://readwise.io/books/api/v1/`. No MCP, Node.js installation, or desktop relay is needed on the device.
 
 Extending Endle/readwisereader would combine article download/highlight features with an unrelated book-session feature. A desktop relay adds an always-available dependency. Neither is needed for this scope. The user approved a standalone plugin and the switch to REST after checking API coverage.
 
