@@ -76,7 +76,7 @@ jobs:
             exit 1
           fi
           archive=$(python3 scripts/package.py)
-          if [[ "${archive##*/}" != "ReadwiseBooks-${GITHUB_REF_NAME#v}.zip" ]]; then
+          if [[ "${archive##*/}" != "readwisebooks-${GITHUB_REF_NAME#v}.zip" ]]; then
             echo "$GITHUB_REF_NAME does not match the version in _meta.lua." >&2
             exit 1
           fi
@@ -101,6 +101,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "dist/ReadwiseBooks-${GITHUB_REF_NAME#v}.zip" \
+          gh release create "$GITHUB_REF_NAME" "dist/readwisebooks-${GITHUB_REF_NAME#v}.zip" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "Readwise Books ${GITHUB_REF_NAME#v}" --notes-file release-notes.md

@@ -8,7 +8,7 @@ build the draft, and publish the tested ZIP.
 - Description: Sync KOReader reading statistics and finished-book dates to Readwise Books.
 - Topics: `koreader-plugin`, `koreader`, `readwise`, `reading-statistics`.
 - License: `GPL-3.0-or-later`.
-- Plugin directory: `ReadwiseBooks.koplugin`.
+- Plugin directory: `readwisebooks.koplugin`.
 
 ## Validate a release candidate
 
