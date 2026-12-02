@@ -1,5 +1,13 @@
 # Changelog
 
+## Changes in 0.2.22
+
+- Release ZIPs now use the lowercase name `readwisebooks-X.Y.Z.zip` and contain
+  the `readwisebooks.koplugin` folder. The KOReader menu still says Readwise Books.
+- When upgrading from `ReadwiseBooks.koplugin`, close KOReader and move the old
+  folder out of `plugins/` before extracting the new ZIP. Keep
+  `settings/readwisebooks.lua` and its backup to preserve your sync history.
+
 ## Changes in 0.2.21
 
 - Skip unchanged settings saves on suspend and close. Suspend no longer
